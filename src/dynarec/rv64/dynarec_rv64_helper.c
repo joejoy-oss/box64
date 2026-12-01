@@ -1831,8 +1831,53 @@ void fpu_popcache(dynarec_rv64_t* dyn, int ninst, int s1, int not07)
     }
 }
 
+void evex_zmm_flush(dynarec_rv64_t* dyn, int ninst, int next)
+{
+    if (!dyn->evex_zmm_active)
+        return;
+    int flushed = 0;
+    for (int i = 0; i < 12; ++i) {
+        int z = dyn->evex_zmm_slot[i];
+        if (z >= 0 && dyn->evex_zmm_dirty[i]) {
+            int vs = 16 + i;
+            if (z >= 16) {
+                VSETIVLI(xZR, 8, (VECTOR_SEW64 << 3) | VECTOR_LMUL1);
+                MOV64x(x5, offsetof(x64emu_t, zmm_ext) + (size_t)(z - 16) * 64);
+                ADD(x5, xEmu, x5);
+                VSE64_V(vs, x5, VECTOR_UNMASKED, 0);
+            } else {
+                VSETIVLI(xZR, 4, (VECTOR_SEW64 << 3) | VECTOR_LMUL1);
+                MOV64x(x5, offsetof(x64emu_t, ymm256) + (size_t)z * 32);
+                ADD(x5, xEmu, x5);
+                VSE64_V(vs, x5, VECTOR_UNMASKED, 0);
+                VSETIVLI(xZR, 8, (VECTOR_SEW64 << 3) | VECTOR_LMUL1);
+                VSLIDEDOWN_VI(4, vs, 4, VECTOR_UNMASKED);
+                VSETIVLI(xZR, 4, (VECTOR_SEW64 << 3) | VECTOR_LMUL1);
+                MOV64x(x5, offsetof(x64emu_t, zmm_hi) + (size_t)z * 32);
+                ADD(x5, xEmu, x5);
+                VSE64_V(4, x5, VECTOR_UNMASKED, 0);
+            }
+            flushed = 1;
+        }
+    }
+    if (!next) {
+        for (int i = 0; i < 12; ++i) {
+            dyn->evex_zmm_slot[i] = -1;
+            dyn->evex_zmm_dirty[i] = 0;
+            dyn->evex_zmm_age[i] = 0;
+        }
+        dyn->evex_zmm_active = 0;
+        dyn->evex_vl_cfg = -1;
+    } else if (flushed) {
+        dyn->evex_vl_cfg = -1;
+    }
+    if (flushed)
+        dyn->vector_eew = VECTOR_SEWNA;
+}
+
 void fpu_purgecache(dynarec_rv64_t* dyn, int ninst, int next, int s1, int s2, int s3)
 {
+    evex_zmm_flush(dyn, ninst, next);
     x87_purgecache(dyn, ninst, next, s1, s2, s3);
     mmx_purgecache(dyn, ninst, next, s1);
     simd_purge(dyn, ninst, next, s1, s2);
@@ -1853,6 +1898,7 @@ void fpu_exitcache(dynarec_rv64_t* dyn, int ninst, int s1, int s2, int s3)
 
 int fpu_needpurgecache(dynarec_rv64_t* dyn, int ninst)
 {
+    if (dyn->evex_zmm_active) return 1;
     // x87
     for (int i = 0; i < 8; ++i)
         if (dyn->e.x87cache[i] != -1)
