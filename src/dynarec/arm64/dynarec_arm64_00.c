@@ -956,7 +956,9 @@ uintptr_t dynarec64_00(dynarec_arm_t* dyn, uintptr_t addr, uintptr_t ip, int nin
                 vex_t vex = {0};
                 u8 = F8;
                 u16 = F8;
-                if(FillVEXFromEVEX(&vex, rex, nextop, u8, u16)) {
+                if(FillVEXFromEVEX(&vex, rex, nextop, u8, u16)
+                   && vex.ll <= 1 && !vex.evex_z && !vex.evex_b && !vex.evex_aaa
+                   && !vex.rprime && vex.evex_v < 16) {
                     INST_NAME("EVEX");
                     addr = dynarec64_AVX(dyn, addr, ip, ninst, vex, ok, need_epilog);
                 } else {
