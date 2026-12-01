@@ -88,6 +88,7 @@ box64_add_test(move_imm 37 ARGS2 quick DISABLED_ON_ANDROID)
 if(NOT STATICBUILD)
     box64_add_test(guest_alloc 38 DISABLED_ON_ANDROID)
 endif()
+box64_add_test(avx512_core_state 39 ENV "BOX64_AVX=2;BOX64_AVX512=15" DISABLED_ON_ANDROID)
 
 if(BOX32)
     box64_add_test(bootSyscall_32bits 01 32BIT)
