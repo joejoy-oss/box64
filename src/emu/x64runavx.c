@@ -27,6 +27,7 @@
 #endif
 
 #include "modrm.h"
+#include "x64runavx_kreg.h"
 
 static const char* avx_prefix_string(uint16_t p)
 {
@@ -55,6 +56,12 @@ uintptr_t TestAVX(x64test_t *test, vex_t vex, uintptr_t addr, int *step)
 uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
 #endif
 {
+#ifndef TEST_INTERPRETER
+    // AVX-512 opmask (k) instructions are VEX-encoded across multiple (map, pp)
+    // buckets, so route them centrally before the per-pp AVX handlers.
+    if(!vex.evex && is_kreg_opcode(vex.m, vex.p, PK(0)))
+        return RunAVX_KReg(emu, vex, addr);
+#endif
 #ifdef TEST_INTERPRETER
     if( (vex.m==VEX_M_0F) && (vex.p==VEX_P_NONE))
         addr = TestAVX_0F(test, vex, addr, step);
