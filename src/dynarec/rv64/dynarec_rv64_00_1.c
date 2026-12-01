@@ -216,16 +216,8 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 // BOUND here
                 DEFAULT;
             } else {
-                INST_NAME("Illegal 62");
-                if (BOX64DRENV(dynarec_safeflags) > 1) {
-                    READFLAGS(X_PEND);
-                } else {
-                    SETFLAGS(X_ALL, SF_SET_NODF, NAT_FLAGS_NOFUSION); // Hack to set flags in "don't care" state
-                }
-                GETIP(ip, x7);
-                UDF();
-                *need_epilog = 1;
-                *ok = 0;
+                // EVEX prefix: fall back to interpreter until RVV translation is implemented.
+                DEFAULT;
             }
             break;
         case 0x63:

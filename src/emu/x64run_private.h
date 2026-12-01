@@ -45,6 +45,13 @@ typedef struct vex_s {
     uint16_t    v:4;    // src register
     uint16_t    m:5;    // opcode map
     uint16_t    evex:1; // was decoded from an EVEX prefix
+    // EVEX extra fields (valid when evex == 1)
+    uint16_t    ll:2;       // EVEX L'L: 0=128, 1=256, 2=512, 3=reserved
+    uint16_t    evex_v:5;   // 5-bit vvvv (bit 4 = ~V')
+    uint16_t    evex_b:1;   // broadcast / SAE / ER control bit
+    uint16_t    evex_z:1;   // {z} zeroing-masking
+    uint16_t    evex_aaa:3; // {k} opmask register selector
+    uint16_t    rprime:1;   // EVEX ~R': bit 4 of ModRM.reg
 } vex_t;
 
 static inline void box64_feraise_invalid(void)
@@ -92,22 +99,18 @@ static inline int mxcsr_setround(x64emu_t* emu)
 
 static inline int FillVEXFromEVEX(vex_t* vex, rex_t rex, uint8_t p0, uint8_t p1, uint8_t p2)
 {
-    uint8_t m = p0 & 0x0f;
-    uint8_t l = (p2 >> 5) & 0x03;
+    // EVEX: P0 = [R X B R' 0 0 mm], P1 = [W v v v v 1 p p], P2 = [z L' L b V' aaa]
+    uint8_t m    = p0 & 0x0f;
+    uint8_t ll   = (p2 >> 5) & 0x03;
+    uint8_t vvvv = (~p1 >> 3) & 0x0f;
 
     if(rex.is32bits || rex.is66 || rex.isf0 || rex.rep)
         return 0;
-    if(!(p1 & 0x04))    // EVEX P1 bit 2 is reserved and must be 1
+    if((p0 & 0x0c) || !(p1 & 0x04)) // P0 bits 3:2 must be 00, P1 bit 2 must be 1
         return 0;
     if(m != VEX_M_0F && m != VEX_M_0F38 && m != VEX_M_0F3A)
         return 0;
-    if(l > 1)           // no ZMM state yet
-        return 0;
-    if(!(p0 & 0x10))    // no high-16 destination register state yet
-        return 0;
-    if(!(p2 & 0x08))    // no high-16 NDS/VIDX register state yet
-        return 0;
-    if(p2 & 0x97)       // z, b and aaa need opmask/broadcast/SAE handling
+    if(ll == 3)                     // L'L = 11 is reserved
         return 0;
 
     *vex = (vex_t){0};
@@ -117,10 +120,16 @@ static inline int FillVEXFromEVEX(vex_t* vex, rex_t rex, uint8_t p0, uint8_t p1,
     vex->rex.r = (p0 & 0x80) ? 0 : 1;
     vex->rex.w = (p1 >> 7) & 1;
     vex->p = p1 & 0x03;
-    vex->l = l;
-    vex->v = ((~p1) >> 3) & 0x0f;
+    vex->l = (ll == 1);
+    vex->v = vvvv;
     vex->m = m;
     vex->evex = 1;
+    vex->ll = ll;
+    vex->evex_v = vvvv | (((p2 & 0x08) ? 0 : 1) << 4);
+    vex->evex_b = (p2 >> 4) & 1;
+    vex->evex_z = (p2 >> 7) & 1;
+    vex->evex_aaa = p2 & 0x07;
+    vex->rprime = (p0 & 0x10) ? 0 : 1;
     return 1;
 }
 

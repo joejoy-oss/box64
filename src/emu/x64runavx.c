@@ -28,6 +28,7 @@
 
 #include "modrm.h"
 #include "x64runavx_kreg.h"
+#include "x64runavx_evex.h"
 
 static const char* avx_prefix_string(uint16_t p)
 {
@@ -61,6 +62,19 @@ uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
     // buckets, so route them centrally before the per-pp AVX handlers.
     if(!vex.evex && is_kreg_opcode(vex.m, vex.p, PK(0)))
         return RunAVX_KReg(emu, vex, addr);
+    if(vex.evex) {
+        int handled = 0;
+        uintptr_t next = RunEVEX(emu, vex, addr, &handled);
+        if(handled)
+            return next;
+        // Not yet in RunEVEX: only allow legacy 128/256-bit VEX fallback when
+        // no EVEX-only features or zmm16..31 registers are used.
+        if(!evex_can_fallback_vex(vex, PK(1)))
+            return 0;
+    }
+#else
+    if(vex.evex && (vex.ll > 1 || vex.evex_z || vex.evex_b || vex.evex_aaa || vex.rprime || vex.evex_v >= 16))
+        return 0;
 #endif
 #ifdef TEST_INTERPRETER
     if( (vex.m==VEX_M_0F) && (vex.p==VEX_P_NONE))

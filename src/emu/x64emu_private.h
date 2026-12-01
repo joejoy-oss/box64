@@ -2,6 +2,7 @@
 #ifndef __X86EMU_PRIVATE_H_
 #define __X86EMU_PRIVATE_H_
 
+#include <stddef.h>
 #include "regs.h"
 #include "os.h"
 #include "debug.h"
@@ -189,9 +190,46 @@ typedef struct x64emu_s {
     void*       res_state_32;  //32bits version of res_state
     void*       res_state_64;
     #endif
-    // AVX-512 opmask registers (k0..k7), appended at end to preserve existing offsets.
+    // AVX-512 state appended at the end to preserve all existing field offsets.
+    // zmm0..15 low 256 bits stay in ymm256[0..15]; high 256 bits live in zmm_hi[0..15].
+    // zmm16..31 live contiguously in zmm_ext[0..15].
     uint64_t    kreg[8];
+    uint64_t    zmm_hi[16][4];
+    uint64_t    zmm_ext[16][8];
 } x64emu_t;
+
+_Static_assert(offsetof(x64emu_t, kreg) > offsetof(x64emu_t, ymm256),
+               "AVX-512 state must stay appended after legacy x64emu_t fields");
+
+static inline void getZMM(x64emu_t* emu, int n, uint64_t out[8])
+{
+    if(n < 16) {
+        for(int i = 0; i < 4; ++i) out[i]   = emu->ymm256[n].q[i];
+        for(int i = 0; i < 4; ++i) out[4+i] = emu->zmm_hi[n][i];
+    } else {
+        for(int i = 0; i < 8; ++i) out[i] = emu->zmm_ext[n-16][i];
+    }
+}
+
+static inline void setZMM(x64emu_t* emu, int n, const uint64_t in[8])
+{
+    if(n < 16) {
+        for(int i = 0; i < 4; ++i) emu->ymm256[n].q[i] = in[i];
+        for(int i = 0; i < 4; ++i) emu->zmm_hi[n][i]   = in[4+i];
+    } else {
+        for(int i = 0; i < 8; ++i) emu->zmm_ext[n-16][i] = in[i];
+    }
+}
+
+static inline void clearZMM_hi(x64emu_t* emu, int n)
+{
+    if(n < 16) {
+        emu->zmm_hi[n][0] = 0;
+        emu->zmm_hi[n][1] = 0;
+        emu->zmm_hi[n][2] = 0;
+        emu->zmm_hi[n][3] = 0;
+    }
+}
 
 #define EMUTYPE_NONE    0
 #define EMUTYPE_MAIN    1
