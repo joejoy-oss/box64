@@ -198,7 +198,10 @@ void EmitWineInt(x64emu_t* emu, int num, void* addr)
 
         // TODO: do I need to really setup 2 stack frame? That doesn't seems right!
         // setup stack frame
-        frame -= 512+64+16*16;
+        int avx512_sig = (!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512));
+        uint64_t xsave_mask = avx512_sig ? 0xE7 : 0b111;
+        frame -= avx512_sig ? 2688 : (512+64+16*16);
+        frame &= ~63ULL;
         void* xstate = (void*)frame;
         frame -= sizeof(siginfo_t);
         siginfo_t* info2 = (siginfo_t*)frame;
@@ -245,7 +248,7 @@ void EmitWineInt(x64emu_t* emu, int num, void* addr)
         }
         // get FloatPoint status
         sigcontext->uc_mcontext.fpregs = xstate;//(struct x64_libc_fpstate*)&sigcontext->xstate;
-        fpu_xsave_mask(emu, xstate, 0, 0b111);
+        fpu_xsave_mask(emu, xstate, 0, xsave_mask);
         memcpy(&sigcontext->xstate, xstate, sizeof(sigcontext->xstate));
         ((struct x64_fpstate*)xstate)->res[12] = 0x46505853;   // magic number to signal an XSTATE type of fpregs
         ((struct x64_fpstate*)xstate)->res[13] = 0; // offset to xstate after this?
@@ -297,6 +300,6 @@ void EmitWineInt(x64emu_t* emu, int num, void* addr)
         R_FS = (sigcontext->uc_mcontext.gregs[X64_CSGSFS]>>32)&0xffff;
         R_SS = (sigcontext->uc_mcontext.gregs[X64_CSGSFS]>>48)&0xffff;
         // fpu
-        fpu_xrstor_mask(emu, xstate, 0, 0b111);
+        fpu_xrstor_mask(emu, xstate, 0, xsave_mask);
     }
 }
