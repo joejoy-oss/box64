@@ -232,6 +232,12 @@ typedef struct dynarec_rv64_s {
     void*               gdbjit_block;
     uint32_t            need_x87check; // x87 low precision check
     int                 x87round_active; // temporary x87 rounding mode is active across helper calls
+    // Cross-instruction in-block EVEX ZMM register cache (v16..v27, VLEN=512 LMUL=1)
+    int8_t              evex_zmm_slot[12];  // cached ZMM index (0..31) or -1
+    uint8_t             evex_zmm_dirty[12]; // dirty bit per slot
+    uint8_t             evex_zmm_age[12];   // LRU counter per slot
+    uint8_t             evex_zmm_active;    // non-zero if cache initialized/in use
+    int16_t             evex_vl_cfg;        // cached (vl<<4)|sew across consecutive EVEX ops, or -1
     uint32_t            need_dump;     // need to dump the block
     int                 need_reloc; // does the dynablock need relocations
     int                 reloc_size;
