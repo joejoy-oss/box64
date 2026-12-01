@@ -23,6 +23,7 @@
 #include "dynarec_rv64_private.h"
 #include "dynarec_rv64_functions.h"
 #include "../dynarec_helper.h"
+#include "dynarec_rv64_evex.h"
 
 int isSimpleWrapper(wrapper_t fun);
 
@@ -216,8 +217,19 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 // BOUND here
                 DEFAULT;
             } else {
-                // EVEX prefix: fall back to interpreter until RVV translation is implemented.
-                DEFAULT;
+                // EVEX prefix: try native RVV 1.0 (VLEN=512) translation first,
+                // otherwise end block cleanly and fall back to the C interpreter.
+                vex_t evex = {0};
+                uintptr_t evex_next = 0;
+                if (cpuext.vector && cpuext.vlen >= 64 &&
+                    FillVEXFromEVEX(&evex, rex, PK(0), PK(1), PK(2))) {
+                    evex_next = dynarec64_EVEX(dyn, addr + 3, ip, ninst, evex, ok, need_epilog);
+                }
+                if (evex_next) {
+                    addr = evex_next;
+                } else {
+                    DEFAULT;
+                }
             }
             break;
         case 0x63:
