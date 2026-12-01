@@ -1,0 +1,5 @@
+vex_store_keeps_hi=1
+vex_write_zeroes_hi=1
+xsave_xrstor=1
+signal_preserve=1
+er_ru_gt1=1 er_rd_lt1=1 er_rz_eq1=1
