@@ -140,6 +140,34 @@ void x64test_check(x64emu_t* ref, uintptr_t ip)
             })
         }
     }
+    if(BOX64ENV(avx) == 2 && !box64_is32bits) {
+        int zdiff = 0;
+        for(int i=0; i<16; ++i)
+            if(memcmp(ref->zmm_hi[i], emu->zmm_hi[i], 32) || memcmp(ref->zmm_ext[i], emu->zmm_ext[i], 64)) { zdiff = 1; break; }
+        for(int i=0; i<8; ++i)
+            if(ref->kreg[i] != emu->kreg[i]) { zdiff = 1; break; }
+        if(!duplicate && zdiff) {
+            BANNER(
+            for(int i=0; i<16; ++i) {
+                if(memcmp(ref->zmm_hi[i], emu->zmm_hi[i], 32)) {
+                    printf_log(LOG_NONE, "ZMM_HI[%02d]: %016zx-%016zx-%016zx-%016zx | %016zx-%016zx-%016zx-%016zx\n",
+                        i, ref->zmm_hi[i][3], ref->zmm_hi[i][2], ref->zmm_hi[i][1], ref->zmm_hi[i][0],
+                        emu->zmm_hi[i][3], emu->zmm_hi[i][2], emu->zmm_hi[i][1], emu->zmm_hi[i][0]);
+                }
+            }
+            for(int i=0; i<16; ++i) {
+                if(memcmp(ref->zmm_ext[i], emu->zmm_ext[i], 64)) {
+                    printf_log(LOG_NONE, "ZMM[%02d]: %016zx..%016zx | %016zx..%016zx\n",
+                        16+i, ref->zmm_ext[i][7], ref->zmm_ext[i][0], emu->zmm_ext[i][7], emu->zmm_ext[i][0]);
+                }
+            }
+            for(int i=0; i<8; ++i) {
+                if(ref->kreg[i] != emu->kreg[i]) {
+                    printf_log(LOG_NONE, "K[%d]: %016zx | %016zx\n", i, ref->kreg[i], emu->kreg[i]);
+                }
+            })
+        }
+    }
     {
         int diff = 0;
         for(int i=0; i<16; ++i)
