@@ -125,7 +125,7 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
                         EmitSignal(emu, X64_SIGILL, (void*)R_RIP, 0);
                         #endif
                     } else {
-                        R_RAX = 0b111;   // x87 & SSE & AVX for now
+                        R_RAX = (!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) ? 0xE7 : 0b111;
                         R_RDX = 0;
                     }
                     break;

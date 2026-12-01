@@ -203,6 +203,7 @@ void my_cpuid(x64emu_t* emu)
         case 0x7:
             // extended bits...
             if(subleaf==0) {
+                int avx512_mask = (!box64_is32bits && BOX64ENV(avx) == 2) ? BOX64ENV(avx512) : 0;
                 R_RAX = 0;
                 R_RBX = 1<<0 // FSGSBASE
                         | (BOX64ENV(avx)?1:0)<<3  // BMI1
@@ -213,11 +214,15 @@ void my_cpuid(x64emu_t* emu)
                         | (BOX64ENV(cputype)?0:1)<<9    // Enhanced REP MOVSB   // is it a good idea?
                         | 1<<10 //INVPCID (priviledge instruction
                         | (BOX64ENV(cputype)?0:1)<<13 // Deprecates FPU CS and FPU DS
+                        | ((avx512_mask & 1)?1U:0U)<<16 // AVX512F
+                        | ((avx512_mask & 2)?1U:0U)<<17 // AVX512DQ
                         | 0<<18 // RDSEED
                         | (BOX64ENV(avx) == 2)<<19 //ADX
                         | 1<<23 // CLFLUSHOPT
                         | 1<<24 // CLWB
                         | BOX64ENV(shaext)<<29 // SHA extension
+                        | ((avx512_mask & 4)?1U:0U)<<30 // AVX512BW
+                        | ((avx512_mask & 8)?1U:0U)<<31 // AVX512VL
                         ;
                 R_RCX =
                         (BOX64ENV(avx)&&BOX64ENV(aes))<<9   | //VAES
@@ -259,9 +264,15 @@ void my_cpuid(x64emu_t* emu)
             // Processor Extended State Enumeration Main Leaf / Sub Leaf
             switch(subleaf) {
             case 0:
-                R_RAX = 0b111;          // x87 SSE AVX saved
-                R_RBX = 512+64+16*16;     // size of xsave/xrstor
-                R_RCX = 512+64+16*16;     // maximum size of xsave area
+                if(!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) {
+                    R_RAX = 0xE7;       // x87 | SSE | AVX | opmask | ZMM_Hi256 | Hi16_ZMM
+                    R_RBX = 2688;       // size of xsave/xrstor with AVX-512
+                    R_RCX = 2688;       // maximum size of xsave area
+                } else {
+                    R_RAX = 0b111;          // x87 SSE AVX saved
+                    R_RBX = 512+64+16*16;   // size of xsave/xrstor
+                    R_RCX = 512+64+16*16;   // maximum size of xsave area
+                }
                 R_RDX = 0;              // more bits
                 break;
             case 1:
@@ -274,6 +285,36 @@ void my_cpuid(x64emu_t* emu)
                 R_RBX = 512+64;  // offset
                 R_RCX = 0;
                 R_RDX = 0;
+                break;
+            case 5:
+                // component 5: opmask (k0..k7)
+                if(!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) {
+                    R_RAX = 64;
+                    R_RBX = 1088;
+                } else {
+                    R_RAX = R_RBX = 0;
+                }
+                R_RCX = R_RDX = 0;
+                break;
+            case 6:
+                // component 6: ZMM_Hi256 (zmm0..15 upper 256 bits)
+                if(!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) {
+                    R_RAX = 512;
+                    R_RBX = 1152;
+                } else {
+                    R_RAX = R_RBX = 0;
+                }
+                R_RCX = R_RDX = 0;
+                break;
+            case 7:
+                // component 7: Hi16_ZMM (zmm16..31 full 512 bits)
+                if(!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) {
+                    R_RAX = 1024;
+                    R_RBX = 1664;
+                } else {
+                    R_RAX = R_RBX = 0;
+                }
+                R_RCX = R_RDX = 0;
                 break;
             default:
                 R_RAX = R_RCX = R_RBX = R_RDX = 0;
