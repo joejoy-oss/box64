@@ -110,7 +110,8 @@ static inline int FillVEXFromEVEX(vex_t* vex, rex_t rex, uint8_t p0, uint8_t p1,
         return 0;
     if(m != VEX_M_0F && m != VEX_M_0F38 && m != VEX_M_0F3A)
         return 0;
-    if(ll == 3)                     // L'L = 11 is reserved
+    // L'L = 11 is reserved UNLESS EVEX.b = 1 (embedded rounding RZ on 512-bit reg form).
+    if(ll == 3 && !(p2 & 0x10))
         return 0;
 
     *vex = (vex_t){0};
