@@ -701,6 +701,83 @@ static uintptr_t evex_do_pmull(x64emu_t* emu, vex_t vex, uintptr_t addr)
     return addr;
 }
 
+// EVEX gather (66 0F38: 90..93) and scatter (66 0F38: A0..A3) with VSIB addressing.
+// Mask register k1..k7 is mandatory (aaa!=0), {z} and b=1 are #UD, and k is
+// cleared to 0 upon completion per Intel SDM.
+static uintptr_t evex_do_gather_scatter(x64emu_t* emu, vex_t vex, uintptr_t addr, uint8_t opcode)
+{
+    if(vex.evex_b || vex.evex_z || !vex.evex_aaa || vex.v != 0 || vex.rex.is67 || vex.rex.is32bits)
+        return 0;
+
+    uint8_t nextop = F8;
+    int mod = nextop >> 6;
+    if(mod == 3 || (nextop & 7) != 4) // VSIB requires memory operand with SIB
+        return 0;
+
+    int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+    uint8_t sib = F8;
+    int scale = 1 << (sib >> 6);
+    int vidx_reg = ((sib >> 3) & 7) + (vex.rex.x << 3) + ((vex.evex_v >> 4) << 4);
+    int sibbase = sib & 7;
+    if(reg > 31 || vidx_reg > 31)
+        return 0;
+
+    int is_scatter = (opcode >= 0xA0);
+    if(!is_scatter && reg == vidx_reg) // gather destination cannot equal index register
+        return 0;
+
+    int idx_sz = (opcode & 1) ? 8 : 4;
+    int val_sz = vex.rex.w ? 8 : 4;
+    int vlen = evex_vlen(vex);
+    int nelem = vlen / ((idx_sz > val_sz) ? idx_sz : val_sz);
+
+    uintptr_t base;
+    if(sibbase == 5 && mod == 0)
+        base = (uint64_t)(int64_t)F32S;
+    else
+        base = emu->regs[sibbase + (vex.rex.b << 3)].q[0];
+
+    if(mod == 1)      base += (uintptr_t)((int64_t)F8S * val_sz);
+    else if(mod == 2) base += (uintptr_t)(int64_t)F32S;
+    base += vex.rex.offset;
+
+    uint64_t vidx[8];
+    getZMM(emu, vidx_reg, vidx);
+    uint64_t msk = emu->kreg[vex.evex_aaa];
+
+    if(!is_scatter) {
+        uint64_t dst[8], out[8] = {0};
+        getZMM(emu, reg, dst);
+        int dst_bytes = nelem * val_sz;
+        memcpy(out, dst, dst_bytes);
+        for(int i = 0; i < nelem; ++i) {
+            if(!((msk >> i) & 1))
+                continue;
+            int64_t idx = (idx_sz == 4) ? (int64_t)((const int32_t*)vidx)[i]
+                                        : ((const int64_t*)vidx)[i];
+            uintptr_t ea = base + (uintptr_t)(idx * scale);
+            memcpy((uint8_t*)out + i * val_sz, (const void*)ea, val_sz);
+        }
+        // Bytes [dst_bytes..63] stay 0 in `out` (upper-bit zeroing).
+        setZMM(emu, reg, out);
+    } else {
+        uint64_t src[8];
+        getZMM(emu, reg, src);
+        for(int i = 0; i < nelem; ++i) {
+            if(!((msk >> i) & 1))
+                continue;
+            int64_t idx = (idx_sz == 4) ? (int64_t)((const int32_t*)vidx)[i]
+                                        : ((const int64_t*)vidx)[i];
+            uintptr_t ea = base + (uintptr_t)(idx * scale);
+            memcpy((void*)ea, (const uint8_t*)src + i * val_sz, val_sz);
+        }
+    }
+
+    // Both EVEX gather and scatter clear the opmask register upon completion.
+    emu->kreg[vex.evex_aaa] = 0;
+    return addr;
+}
+
 // EVEX broadcasts (66 0F38): 18=vbroadcastss, 19=vbroadcastsd,
 // 1A=vbroadcastf32x4(W0)/f64x2(W1), 1B=vbroadcastf32x8(W0)/f64x4(W1).
 static uintptr_t evex_do_bcast(x64emu_t* emu, vex_t vex, uintptr_t addr, uint8_t opcode)
@@ -883,6 +960,10 @@ static uintptr_t RunEVEX(x64emu_t* emu, vex_t vex, uintptr_t addr, int* handled)
             case 0x40:
                 *handled = 1;
                 return evex_do_pmull(emu, vex, addr + 1);
+            case 0x90: case 0x91: case 0x92: case 0x93:
+            case 0xA0: case 0xA1: case 0xA2: case 0xA3:
+                *handled = 1;
+                return evex_do_gather_scatter(emu, vex, addr + 1, opcode);
             case 0x96: case 0xA6: case 0xB6:
             case 0x97: case 0xA7: case 0xB7:
             case 0x98: case 0xA8: case 0xB8:
