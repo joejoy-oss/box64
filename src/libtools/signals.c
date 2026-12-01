@@ -418,7 +418,10 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
 
     // TODO: do I need to really setup 2 stack frame? That doesn't seems right!
     // setup stack frame
-    frame -= 512+64+16*16;
+    int avx512_sig = (!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512));
+    uint64_t xsave_mask = avx512_sig ? 0xE7 : 0b111;
+    frame -= avx512_sig ? 2688 : (512+64+16*16);
+    frame &= ~63ULL;
     void* xstate = (void*)frame;
     frame -= sizeof(siginfo_t);
     siginfo_t* info2 = (siginfo_t*)frame;
@@ -442,7 +445,7 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
     }
     // get FloatPoint status
     sigcontext->uc_mcontext.fpregs = xstate;//(struct x64_libc_fpstate*)&sigcontext->xstate;
-    fpu_xsave_mask(emu, xstate, 0, 0b111);
+    fpu_xsave_mask(emu, xstate, 0, xsave_mask);
     // x86_64 kernel resets the fpu state to its init value before running the signal handler (fpu__clear_user_states),
     // the interrupted state is kept in the frame and will be restored by the sigreturn.
     // Refer to https://github.com/torvalds/linux/blob/v7.2/arch/x86/kernel/signal.c#L310
@@ -450,6 +453,11 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
     for (int i = 0; i < 16; ++i) {
         getXMM(emu, i)->u128 = 0;
         getYMM(emu, i)->u128 = 0;
+    }
+    if(avx512_sig) {
+        memset(emu->kreg, 0, sizeof(emu->kreg));
+        memset(emu->zmm_hi, 0, sizeof(emu->zmm_hi));
+        memset(emu->zmm_ext, 0, sizeof(emu->zmm_ext));
     }
     emu->mxcsr.x32 = 0x1f80; // x86 default MXCSR
     memcpy(&sigcontext->xstate, xstate, sizeof(sigcontext->xstate));
@@ -637,7 +645,7 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
     emu->eflags.x64 = old_eflags;
 
     if(memcmp(sigcontext, &sigcontext_copy, sizeof(x64_ucontext_t))) {
-        fpu_xrstor_mask(emu, xstate, 0, 0b111);
+        fpu_xrstor_mask(emu, xstate, 0, xsave_mask);
         emu->df = d_none;
         #if defined(DYNAREC)
         if(db || emu->jmpbuf)
@@ -705,7 +713,7 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
     }
     context_applied = SIGCTX_APPLIED;
     // restore fpu state from the frame, mimicking the sigreturn behavior
-    fpu_xrstor_mask(emu, xstate, 0, 0b111);
+    fpu_xrstor_mask(emu, xstate, 0, xsave_mask);
     // restore regs...
     #define GO(R)   R_##R=sigcontext->uc_mcontext.gregs[X64_##R]
     GO(RAX);

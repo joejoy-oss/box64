@@ -495,8 +495,9 @@ void fpu_xsave_mask(x64emu_t* emu, void* ed, int is32bits, uint64_t mask)
 {
     xsave64_t *p = (xsave64_t*)ed;
     xsaveheader_t *h = (xsaveheader_t*)(p+1);
-    uint32_t rfbm = (0b111&mask);
-    h->xstate_bv =(h->xstate_bv&~mask)|rfbm;
+    uint32_t supported = (!is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) ? 0xE7 : 0b111;
+    uint32_t rfbm = (supported & mask);
+    h->xstate_bv = (h->xstate_bv & ~mask) | rfbm;
     h->xcomp_bv = 0;
     if(h->xstate_bv&0b001) {
         int top = emu->top&7;
@@ -531,6 +532,14 @@ void fpu_xsave_mask(x64emu_t* emu, void* ed, int is32bits, uint64_t mask)
         for(int i=0; i<(is32bits?8:16); ++i)
             memcpy(&avx[i], getYMM(emu, i), sizeof(sse_regs_t));
     }
+    if(!is32bits && (supported & 0xE0)) {
+        if(h->xstate_bv & 0x20)
+            memcpy((uint8_t*)ed + 1088, emu->kreg, sizeof(emu->kreg));
+        if(h->xstate_bv & 0x40)
+            memcpy((uint8_t*)ed + 1152, emu->zmm_hi, sizeof(emu->zmm_hi));
+        if(h->xstate_bv & 0x80)
+            memcpy((uint8_t*)ed + 1664, emu->zmm_ext, sizeof(emu->zmm_ext));
+    }
 }
 
 void fpu_xsave(x64emu_t* emu, void* ed, int is32bits)
@@ -549,7 +558,8 @@ void fpu_xrstor_mask(x64emu_t* emu, void* ed, int is32bits, uint64_t mask) {
     xsave64_t *p = (xsave64_t*)ed;
     xsaveheader_t *h = (xsaveheader_t*)(p+1);
     int compressed = (h->xcomp_bv>>63);
-    uint32_t rfbm = (0b111&mask);
+    uint32_t supported = (!is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) ? 0xE7 : 0b111;
+    uint32_t rfbm = (supported & mask);
     uint32_t to_restore = rfbm & h->xstate_bv;
     uint32_t to_init = rfbm & ~h->xstate_bv;
     // check componant to restore
@@ -593,6 +603,22 @@ void fpu_xrstor_mask(x64emu_t* emu, void* ed, int is32bits, uint64_t mask) {
     } else if(to_init&0b100) {
         for(int i=0; i<(is32bits?8:16); ++i)
             getYMM(emu, i)->u128 = 0;
+    }
+    if(!is32bits && (supported & 0xE0)) {
+        if(to_restore & 0x20)
+            memcpy(emu->kreg, (const uint8_t*)ed + 1088, sizeof(emu->kreg));
+        else if(to_init & 0x20)
+            memset(emu->kreg, 0, sizeof(emu->kreg));
+
+        if(to_restore & 0x40)
+            memcpy(emu->zmm_hi, (const uint8_t*)ed + 1152, sizeof(emu->zmm_hi));
+        else if(to_init & 0x40)
+            memset(emu->zmm_hi, 0, sizeof(emu->zmm_hi));
+
+        if(to_restore & 0x80)
+            memcpy(emu->zmm_ext, (const uint8_t*)ed + 1664, sizeof(emu->zmm_ext));
+        else if(to_init & 0x80)
+            memset(emu->zmm_ext, 0, sizeof(emu->zmm_ext));
     }
 }
 
