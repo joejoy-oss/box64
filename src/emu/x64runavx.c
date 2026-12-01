@@ -58,10 +58,13 @@ uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
 #endif
 {
 #ifndef TEST_INTERPRETER
+    int vex_zmm_clear_dst = -1;
     // AVX-512 opmask (k) instructions are VEX-encoded across multiple (map, pp)
     // buckets, so route them centrally before the per-pp AVX handlers.
     if(!vex.evex && is_kreg_opcode(vex.m, vex.p, PK(0)))
         return RunAVX_KReg(emu, vex, addr);
+    if(!vex.evex && !vex.rex.is32bits)
+        vex_zmm_clear_dst = vex_dest_xmm_reg(vex, PK(0), PK(1));
     if(vex.evex) {
         int handled = 0;
         uintptr_t next = RunEVEX(emu, vex, addr, &handled);
@@ -71,6 +74,7 @@ uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
         // no EVEX-only features or zmm16..31 registers are used.
         if(!evex_can_fallback_vex(vex, PK(1)))
             return 0;
+        vex_zmm_clear_dst = vex_dest_xmm_reg(vex, PK(0), PK(1));
     }
 #else
     if(vex.evex && (vex.ll > 1 || vex.evex_z || vex.evex_b || vex.evex_aaa || vex.rprime || vex.evex_v >= 16))
@@ -129,6 +133,8 @@ uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
     if(!addr)
         printf_log(LOG_INFO, "Unimplemented %s opcode size %d prefix %s map %s opcode %02X ",
             vex.evex ? "EVEX" : "AVX", 128<<vex.l, avx_prefix_string(vex.p), avx_map_string(vex.m), opcode);
+    else if(vex_zmm_clear_dst >= 0)
+        clearZMM_hi(emu, vex_zmm_clear_dst);
 #endif
 
     return addr;

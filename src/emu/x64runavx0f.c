@@ -642,8 +642,10 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
                 if(vex.v!=0) {
                     EmitSignal(emu, X64_SIGILL, (void*)R_RIP, 0);
                 } else {
-                    for(int i=0; i<((vex.rex.is32bits)?8:16); ++i)
+                    for(int i=0; i<((vex.rex.is32bits)?8:16); ++i) {
                         getYMM(emu, i)->u128 = 0;
+                        clearZMM_hi(emu, i);
+                    }
                 }
             } else {    // VZEROALL
                 if(vex.v!=0) {
@@ -652,6 +654,7 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
                     for(int i=0; i<((vex.rex.is32bits)?8:16); ++i) {
                         getXMM(emu, i)->u128 = 0;
                         getYMM(emu, i)->u128 = 0;
+                        clearZMM_hi(emu, i);
                     }
                 }
             }

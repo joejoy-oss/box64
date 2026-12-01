@@ -189,5 +189,56 @@ static uintptr_t RunEVEX(x64emu_t* emu, vex_t vex, uintptr_t addr, int* handled)
     return 0;
 }
 
+// Returns the destination XMM/YMM register index (0..15) for a non-EVEX VEX
+// instruction so RunAVX() can zero bits [511:256] of the corresponding ZMM
+// register per Intel SDM. Returns -1 for memory stores, GPR/flag-only ops,
+// and VZEROUPPER/VZEROALL (which clear zmm_hi directly).
+static inline int vex_dest_xmm_reg(vex_t vex, uint8_t opcode, uint8_t nextop)
+{
+    int mod = nextop >> 6;
+    int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3);
+    int rm  = (nextop & 7) + (vex.rex.b << 3);
+
+    if(vex.m == VEX_M_0F) {
+        switch(opcode) {
+            case 0x77: case 0xAE:
+            case 0x2C: case 0x2D: case 0x2E: case 0x2F:
+            case 0x50: case 0xD7:
+                return -1;
+            case 0x7E:
+                // 66 0F 7E = VMOVD/Q r/m, xmm (writes GPR/mem); F3 0F 7E = VMOVQ xmm, xmm/m64
+                return (vex.p == VEX_P_F3) ? reg : -1;
+            case 0x11: case 0x13: case 0x17: case 0x29:
+            case 0x2B: case 0x7F: case 0xD6: case 0xE7:
+                return (mod == 3) ? rm : -1;
+            case 0x71: case 0x72: case 0x73:
+                return vex.v;
+            default:
+                return reg;
+        }
+    }
+    if(vex.m == VEX_M_0F38) {
+        switch(opcode) {
+            case 0x0E: case 0x0F: case 0x17:
+            case 0x2E: case 0x2F: case 0x8E:
+            case 0xF2: case 0xF3: case 0xF5: case 0xF6: case 0xF7:
+                return -1;
+            default:
+                return reg;
+        }
+    }
+    if(vex.m == VEX_M_0F3A) {
+        switch(opcode) {
+            case 0x14: case 0x15: case 0x16: case 0x17: case 0xF0:
+                return -1;
+            case 0x19: case 0x39:
+                return (mod == 3) ? rm : -1;
+            default:
+                return reg;
+        }
+    }
+    return -1;
+}
+
 #endif // TEST_INTERPRETER
 #endif // _X64RUN_AVX_EVEX_H
