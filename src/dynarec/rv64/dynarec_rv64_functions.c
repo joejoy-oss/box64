@@ -130,6 +130,8 @@ static void fpu_reset_reg_extcache(dynarec_rv64_t* dyn, extcache_t* e)
 void fpu_reset_reg(dynarec_rv64_t* dyn)
 {
     fpu_reset_reg_extcache(dyn, &dyn->e);
+    dyn->evex_zmm_active = 0;
+    dyn->evex_vl_cfg = -1;
 }
 
 int extcache_no_i64(dynarec_rv64_t* dyn, int ninst, int st, int a)
