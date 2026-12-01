@@ -41,13 +41,61 @@ static const char* avx_map_string(uint16_t m)
     }
 }
 
+static int rv64_vex_dest_xmm_reg(vex_t vex, uint8_t opcode, uint8_t nextop)
+{
+    int mod = nextop >> 6;
+    int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3);
+    int rm  = (nextop & 7) + (vex.rex.b << 3);
+
+    if (vex.m == VEX_M_0F) {
+        switch (opcode) {
+            case 0x77: case 0xAE:
+            case 0x2C: case 0x2D: case 0x2E: case 0x2F:
+            case 0x50: case 0xD7:
+                return -1;
+            case 0x7E:
+                return (vex.p == VEX_P_F3) ? reg : -1;
+            case 0x11: case 0x13: case 0x17: case 0x29:
+            case 0x2B: case 0x7F: case 0xD6: case 0xE7:
+                return (mod == 3) ? rm : -1;
+            case 0x71: case 0x72: case 0x73:
+                return vex.v;
+            default:
+                return reg;
+        }
+    }
+    if (vex.m == VEX_M_0F38) {
+        switch (opcode) {
+            case 0x0E: case 0x0F: case 0x17:
+            case 0x2E: case 0x2F: case 0x8E:
+            case 0xF2: case 0xF3: case 0xF5: case 0xF6: case 0xF7:
+                return -1;
+            default:
+                return reg;
+        }
+    }
+    if (vex.m == VEX_M_0F3A) {
+        switch (opcode) {
+            case 0x14: case 0x15: case 0x16: case 0x17: case 0xF0:
+                return -1;
+            case 0x19: case 0x39:
+                return (mod == 3) ? rm : -1;
+            default:
+                return reg;
+        }
+    }
+    return -1;
+}
+
 uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, vex_t vex, int* ok, int* need_epilog)
 {
     (void)ip;
     (void)need_epilog;
 
     uint8_t opcode = PK(0);
+    uint8_t nextop_peek = PK(1);
     rex_t rex = vex.rex;
+    int vex_zmm_dst = (!vex.evex && !vex.rex.is32bits) ? rv64_vex_dest_xmm_reg(vex, opcode, nextop_peek) : -1;
 
     uintptr_t retaddr = 0;
     if ((vex.m == VEX_M_0F) && (vex.p == VEX_P_NONE)) {
@@ -130,6 +178,27 @@ uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int n
         addr = dynarec64_AVX_F2_0F3A(dyn, addr, ip, ninst, vex, ok, need_epilog);
     } else {
         DEFAULT;
+    }
+
+    if (*ok != -1) {
+        if (!vex.evex && !vex.rex.is32bits && vex.m == VEX_M_0F && vex.p == VEX_P_NONE && opcode == 0x77) {
+            // VZEROUPPER / VZEROALL: also zero zmm_hi[0..15]
+            MOV64x(x7, offsetof(x64emu_t, zmm_hi));
+            ADD(x7, xEmu, x7);
+            for (int zi = 0; zi < 16; ++zi) {
+                SD(xZR, x7, zi * 32 + 0);
+                SD(xZR, x7, zi * 32 + 8);
+                SD(xZR, x7, zi * 32 + 16);
+                SD(xZR, x7, zi * 32 + 24);
+            }
+        } else if (vex_zmm_dst >= 0) {
+            MOV64x(x7, offsetof(x64emu_t, zmm_hi) + (size_t)vex_zmm_dst * 32);
+            ADD(x7, xEmu, x7);
+            SD(xZR, x7, 0);
+            SD(xZR, x7, 8);
+            SD(xZR, x7, 16);
+            SD(xZR, x7, 24);
+        }
     }
 
     if ((*ok == -1) && (BOX64ENV(dynarec_log) >= LOG_INFO || (dyn->need_dump && dyn->need_dump != 3) || BOX64ENV(dynarec_missing))) {
