@@ -778,6 +778,367 @@ static uintptr_t evex_do_gather_scatter(x64emu_t* emu, vex_t vex, uintptr_t addr
     return addr;
 }
 
+// Helper for 3-bit signed/unsigned integer comparison predicate (imm8 & 7).
+static inline int evex_icmp_pred(int pred, int64_t a, int64_t b, uint64_t ua, uint64_t ub, int is_unsigned)
+{
+    switch(pred & 7) {
+        case 0: return is_unsigned ? (ua == ub) : (a == b);
+        case 1: return is_unsigned ? (ua <  ub) : (a <  b);
+        case 2: return is_unsigned ? (ua <= ub) : (a <= b);
+        case 3: return 0;
+        case 4: return is_unsigned ? (ua != ub) : (a != b);
+        case 5: return is_unsigned ? (ua >= ub) : (a >= b);
+        case 6: return is_unsigned ? (ua >  ub) : (a >  b);
+        case 7: return 1;
+        default: return 0;
+    }
+}
+
+// EVEX integer compare / test to k mask register:
+//   vpcmp{b,w,d,q} / vpcmpu{b,w,d,q} (66 0F3A 1E/1F/3E/3F),
+//   vpcmpeq{b,w,d,q} (66 0F 74/75/76, 66 0F38 29),
+//   vpcmpgt{b,w,d,q} (66 0F 64/65/66, 66 0F38 37),
+//   vptestm{b,w,d,q} (66 0F38 26/27), vptestnm{b,w,d,q} (F3 0F38 26/27).
+static uintptr_t evex_do_cmp_to_k(x64emu_t* emu, vex_t vex, uintptr_t addr,
+                                  int esz, int kind, int has_imm, int is_unsigned)
+{
+    // kind: 0=icmp(imm), 1=eq, 2=gt, 3=testm(a&b!=0), 4=testnm(a&b==0), 5=fcmp(imm)
+    if(vex.evex_z || vex.rex.is67 || vex.rex.is32bits) return 0;
+
+    uint8_t nextop = F8;
+    int kd = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+    int vvvv = vex.evex_v;
+    if(kd > 7 || vvvv > 31) return 0;
+
+    int vlen = evex_vlen(vex);
+    int nelem = vlen / esz;
+    int allow_bcast = (esz >= 4);
+    uint64_t s1[8], s2[8];
+    getZMM(emu, vvvv, s1);
+    if(!evex_load_src2(emu, vex, &addr, nextop, vlen, esz, allow_bcast, s2))
+        return 0;
+    uint8_t imm = has_imm ? F8 : 0;
+
+    uint64_t km = vex.evex_aaa ? emu->kreg[vex.evex_aaa] : ~0ULL;
+    uint64_t kres = 0;
+
+    for(int i = 0; i < nelem; ++i) {
+        if(!((km >> i) & 1))
+            continue;
+        int bit = 0;
+        if(kind == 5) { // FP compare (vcmpps/pd, 5-bit imm8 predicate)
+            double a = (esz == 4) ? (double)((const float*)s1)[i] : ((const double*)s1)[i];
+            double b = (esz == 4) ? (double)((const float*)s2)[i] : ((const double*)s2)[i];
+            int unord = isnan(a) || isnan(b);
+            switch(imm & 31) {
+                case 0:  case 16: bit = !unord && (a == b); break;
+                case 1:  case 17: bit = !unord && (a <  b); break;
+                case 2:  case 18: bit = !unord && (a <= b); break;
+                case 3:  case 19: bit = unord; break;
+                case 4:  case 20: bit = unord || (a != b); break;
+                case 5:  case 21: bit = unord || !(a <  b); break;
+                case 6:  case 22: bit = unord || !(a <= b); break;
+                case 7:  case 23: bit = !unord; break;
+                case 8:  case 24: bit = unord || (a == b); break;
+                case 9:  case 25: bit = unord || (a <  b); break;
+                case 10: case 26: bit = unord || (a <= b); break;
+                case 11: case 27: bit = 0; break;
+                case 12: case 28: bit = !unord && (a != b); break;
+                case 13: case 29: bit = !unord && (a >= b); break;
+                case 14: case 30: bit = !unord && (a >  b); break;
+                case 15: case 31: bit = 1; break;
+            }
+        } else {
+            int64_t sa = 0, sb = 0;
+            uint64_t ua = 0, ub = 0;
+            if(esz == 1) {
+                ua = ((const uint8_t*)s1)[i];  ub = ((const uint8_t*)s2)[i];
+                sa = ((const int8_t*)s1)[i];   sb = ((const int8_t*)s2)[i];
+            } else if(esz == 2) {
+                ua = ((const uint16_t*)s1)[i]; ub = ((const uint16_t*)s2)[i];
+                sa = ((const int16_t*)s1)[i];  sb = ((const int16_t*)s2)[i];
+            } else if(esz == 4) {
+                ua = ((const uint32_t*)s1)[i]; ub = ((const uint32_t*)s2)[i];
+                sa = ((const int32_t*)s1)[i];  sb = ((const int32_t*)s2)[i];
+            } else {
+                ua = s1[i]; ub = s2[i]; sa = (int64_t)s1[i]; sb = (int64_t)s2[i];
+            }
+            if(kind == 0)      bit = evex_icmp_pred(imm, sa, sb, ua, ub, is_unsigned);
+            else if(kind == 1) bit = (ua == ub);
+            else if(kind == 2) bit = (sa > sb);
+            else if(kind == 3) bit = ((ua & ub) != 0);
+            else if(kind == 4) bit = ((ua & ub) == 0);
+        }
+        if(bit) kres |= (1ULL << i);
+    }
+
+    emu->kreg[kd] = kres;
+    return addr;
+}
+
+// EVEX vpbroadcast{b,w,d,q} from xmm/mem (78/79/58/59) or GPR (7A/7B/7C).
+static uintptr_t evex_do_pbcast(x64emu_t* emu, vex_t vex, uintptr_t addr, int esz, int from_gpr)
+{
+    if(vex.evex_b || vex.rex.is67 || vex.rex.is32bits || vex.evex_v != 0)
+        return 0;
+    if(vex.evex_z && !vex.evex_aaa) return 0;
+
+    uint8_t nextop = F8;
+    int mod = nextop >> 6;
+    int is_reg = (mod == 3);
+    int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+    int rm  = (nextop & 7) + (vex.rex.b << 3) + ((!from_gpr && is_reg) ? (vex.rex.x << 4) : 0);
+    if(reg > 31 || (!from_gpr && is_reg && rm > 31)) return 0;
+    if(from_gpr && !is_reg) return 0;
+
+    int vlen = evex_vlen(vex);
+    int nelem = vlen / esz;
+    uint64_t lane_mask = (nelem >= 64) ? ~0ULL : ((1ULL << nelem) - 1);
+    uint64_t active = vex.evex_aaa ? (emu->kreg[vex.evex_aaa] & lane_mask) : lane_mask;
+
+    uint64_t val = 0;
+    if(from_gpr) {
+        val = emu->regs[rm & 15].q[0];
+    } else if(is_reg) {
+        uint64_t s[8];
+        getZMM(emu, rm, s);
+        memcpy(&val, s, esz);
+    } else {
+        uintptr_t ea = evex_ea_scaled(emu, &addr, vex.rex, nextop, esz);
+        if(active) memcpy(&val, (const void*)ea, esz);
+    }
+
+    uint64_t res[8] = {0};
+    for(int e = 0; e < nelem; ++e)
+        memcpy((uint8_t*)res + e * esz, &val, esz);
+    evex_write_reg(emu, reg, res, vlen, esz, vex.evex_aaa, vex.evex_z);
+    return addr;
+}
+
+// EVEX vcompress* (8A/8B) and vexpand* (88/89).
+static uintptr_t evex_do_compress_expand(x64emu_t* emu, vex_t vex, uintptr_t addr, int is_compress, int esz)
+{
+    if(vex.evex_b || vex.rex.is67 || vex.rex.is32bits || vex.evex_v != 0)
+        return 0;
+    if(vex.evex_z && !vex.evex_aaa) return 0;
+
+    uint8_t nextop = F8;
+    int mod = nextop >> 6;
+    int is_reg = (mod == 3);
+    int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+    int rm  = (nextop & 7) + (vex.rex.b << 3) + (is_reg ? (vex.rex.x << 4) : 0);
+    if(reg > 31 || (is_reg && rm > 31)) return 0;
+    if(is_compress && !is_reg && vex.evex_z) return 0;
+
+    int vlen = evex_vlen(vex);
+    int nelem = vlen / esz;
+    uint64_t msk = vex.evex_aaa ? emu->kreg[vex.evex_aaa] : ~0ULL;
+
+    if(is_compress) {
+        uint64_t src[8], out[8] = {0};
+        getZMM(emu, reg, src);
+        int k = 0;
+        if(is_reg) {
+            if(!vex.evex_z) {
+                getZMM(emu, rm, out);
+                memset((uint8_t*)out + vlen, 0, 64 - vlen);
+            }
+            for(int i = 0; i < nelem; ++i) {
+                if((msk >> i) & 1) {
+                    memcpy((uint8_t*)out + k * esz, (const uint8_t*)src + i * esz, esz);
+                    ++k;
+                }
+            }
+            setZMM(emu, rm, out);
+        } else {
+            uintptr_t ea = evex_ea_scaled(emu, &addr, vex.rex, nextop, esz);
+            for(int i = 0; i < nelem; ++i) {
+                if((msk >> i) & 1) {
+                    memcpy((uint8_t*)ea + k * esz, (const uint8_t*)src + i * esz, esz);
+                    ++k;
+                }
+            }
+        }
+    } else { // expand
+        uint64_t src[8] = {0}, out[8] = {0};
+        if(!vex.evex_z) {
+            getZMM(emu, reg, out);
+            memset((uint8_t*)out + vlen, 0, 64 - vlen);
+        }
+        int k = 0;
+        if(is_reg) {
+            getZMM(emu, rm, src);
+            for(int i = 0; i < nelem; ++i) {
+                if((msk >> i) & 1) {
+                    memcpy((uint8_t*)out + i * esz, (const uint8_t*)src + k * esz, esz);
+                    ++k;
+                }
+            }
+        } else {
+            uintptr_t ea = evex_ea_scaled(emu, &addr, vex.rex, nextop, esz);
+            for(int i = 0; i < nelem; ++i) {
+                if((msk >> i) & 1) {
+                    memcpy((uint8_t*)out + i * esz, (const uint8_t*)ea + k * esz, esz);
+                    ++k;
+                }
+            }
+        }
+        setZMM(emu, reg, out);
+    }
+    return addr;
+}
+
+// EVEX vblendmps/pd (66 0F38 65) and vpblendmd/q (66 0F38 64), vpblendmb/w (66 0F38 66).
+static uintptr_t evex_do_blendm(x64emu_t* emu, vex_t vex, uintptr_t addr, int esz)
+{
+    if(vex.rex.is67 || vex.rex.is32bits) return 0;
+    if(vex.evex_z && !vex.evex_aaa) return 0;
+
+    uint8_t nextop = F8;
+    int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+    int vvvv = vex.evex_v;
+    if(reg > 31 || vvvv > 31) return 0;
+
+    int vlen = evex_vlen(vex);
+    int nelem = vlen / esz;
+    uint64_t s1[8], s2[8], out[8] = {0};
+    getZMM(emu, vvvv, s1);
+    if(!evex_load_src2(emu, vex, &addr, nextop, vlen, esz, (esz >= 4), s2))
+        return 0;
+
+    uint64_t msk = vex.evex_aaa ? emu->kreg[vex.evex_aaa] : 0;
+    for(int i = 0; i < nelem; ++i) {
+        if((msk >> i) & 1)
+            memcpy((uint8_t*)out + i * esz, (const uint8_t*)s2 + i * esz, esz);
+        else if(!vex.evex_z)
+            memcpy((uint8_t*)out + i * esz, (const uint8_t*)s1 + i * esz, esz);
+    }
+    setZMM(emu, reg, out);
+    return addr;
+}
+
+// EVEX vpternlogd (66 0F3A 25 W0) / vpternlogq (66 0F3A 25 W1).
+static uintptr_t evex_do_ternlog(x64emu_t* emu, vex_t vex, uintptr_t addr)
+{
+    if(vex.rex.is67 || vex.rex.is32bits) return 0;
+    if(vex.evex_z && !vex.evex_aaa) return 0;
+
+    uint8_t nextop = F8;
+    int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+    int vvvv = vex.evex_v;
+    if(reg > 31 || vvvv > 31) return 0;
+
+    int esz = vex.rex.w ? 8 : 4;
+    int vlen = evex_vlen(vex);
+    uint64_t a[8], b[8], c[8], res[8] = {0};
+    getZMM(emu, reg, a);
+    getZMM(emu, vvvv, b);
+    if(!evex_load_src2(emu, vex, &addr, nextop, vlen, esz, 1, c))
+        return 0;
+    uint8_t imm = F8;
+
+    for(int q = 0; q < vlen / 8; ++q) {
+        uint64_t x = a[q], y = b[q], z = c[q], r = 0;
+        if(imm & 0x01) r |= (~x) & (~y) & (~z);
+        if(imm & 0x02) r |= (~x) & (~y) & ( z);
+        if(imm & 0x04) r |= (~x) & ( y) & (~z);
+        if(imm & 0x08) r |= (~x) & ( y) & ( z);
+        if(imm & 0x10) r |= ( x) & (~y) & (~z);
+        if(imm & 0x20) r |= ( x) & (~y) & ( z);
+        if(imm & 0x40) r |= ( x) & ( y) & (~z);
+        if(imm & 0x80) r |= ( x) & ( y) & ( z);
+        res[q] = r;
+    }
+    evex_write_reg(emu, reg, res, vlen, esz, vex.evex_aaa, vex.evex_z);
+    return addr;
+}
+
+// EVEX conversions: vcvtdq2ps, vcvtps2dq, vcvttps2dq, vcvtps2pd, vcvtpd2ps,
+// vcvtdq2pd, vcvtpd2dq, vcvttpd2dq.
+static uintptr_t evex_do_cvt(x64emu_t* emu, vex_t vex, uintptr_t addr, uint8_t opcode)
+{
+    if(vex.rex.is67 || vex.rex.is32bits || vex.evex_v != 0) return 0;
+    if(vex.evex_z && !vex.evex_aaa) return 0;
+
+    uint8_t nextop = F8;
+    int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+    if(reg > 31) return 0;
+
+    int vlen = evex_vlen(vex);
+    uint64_t src[8] = {0}, res[8] = {0};
+
+    if(opcode == 0x5B && !vex.rex.w) {
+        // NP=vcvtdq2ps, 66=vcvtps2dq, F3=vcvttps2dq (all 32b->32b, full vlen)
+        if(!evex_load_src2(emu, vex, &addr, nextop, vlen, 4, 1, src)) return 0;
+        int nelem = vlen / 4;
+        if(vex.p == VEX_P_NONE) {
+            const int32_t* s = (const int32_t*)src;
+            float* d = (float*)res;
+            for(int i = 0; i < nelem; ++i) d[i] = (float)s[i];
+        } else {
+            const float* s = (const float*)src;
+            int32_t* d = (int32_t*)res;
+            int trunc = (vex.p == VEX_P_F3);
+            for(int i = 0; i < nelem; ++i) {
+                float v = trunc ? truncf(s[i]) : nearbyintf(s[i]);
+                if(isnan(v) || v >= 2147483648.0f || v < -2147483648.0f) d[i] = (int32_t)0x80000000;
+                else d[i] = (int32_t)v;
+            }
+        }
+        evex_write_reg(emu, reg, res, vlen, 4, vex.evex_aaa, vex.evex_z);
+        return addr;
+    }
+
+    if(opcode == 0x5A) {
+        if(vex.p == VEX_P_NONE && !vex.rex.w) { // vcvtps2pd: half-width float -> full-width double
+            int nelem = vlen / 8;
+            int src_vlen = nelem * 4;
+            if(!evex_load_src2(emu, vex, &addr, nextop, src_vlen, 4, 1, src)) return 0;
+            const float* s = (const float*)src;
+            double* d = (double*)res;
+            for(int i = 0; i < nelem; ++i) d[i] = (double)s[i];
+            evex_write_reg(emu, reg, res, vlen, 8, vex.evex_aaa, vex.evex_z);
+            return addr;
+        }
+        if(vex.p == VEX_P_66 && vex.rex.w) { // vcvtpd2ps: full-width double -> half-width float
+            int nelem = vlen / 8;
+            if(!evex_load_src2(emu, vex, &addr, nextop, vlen, 8, 1, src)) return 0;
+            const double* s = (const double*)src;
+            float* d = (float*)res;
+            for(int i = 0; i < nelem; ++i) d[i] = (float)s[i];
+            evex_write_reg(emu, reg, res, nelem * 4, 4, vex.evex_aaa, vex.evex_z);
+            return addr;
+        }
+    }
+
+    if(opcode == 0xE6) {
+        if(vex.p == VEX_P_F3 && !vex.rex.w) { // vcvtdq2pd: half-width int32 -> full-width double
+            int nelem = vlen / 8;
+            if(!evex_load_src2(emu, vex, &addr, nextop, nelem * 4, 4, 1, src)) return 0;
+            const int32_t* s = (const int32_t*)src;
+            double* d = (double*)res;
+            for(int i = 0; i < nelem; ++i) d[i] = (double)s[i];
+            evex_write_reg(emu, reg, res, vlen, 8, vex.evex_aaa, vex.evex_z);
+            return addr;
+        }
+        if((vex.p == VEX_P_66 || vex.p == VEX_P_F2) && vex.rex.w) { // vcvttpd2dq (66) / vcvtpd2dq (F2)
+            int nelem = vlen / 8;
+            if(!evex_load_src2(emu, vex, &addr, nextop, vlen, 8, 1, src)) return 0;
+            const double* s = (const double*)src;
+            int32_t* d = (int32_t*)res;
+            int do_trunc = (vex.p == VEX_P_66);
+            for(int i = 0; i < nelem; ++i) {
+                double v = do_trunc ? trunc(s[i]) : nearbyint(s[i]);
+                if(isnan(v) || v > 2147483647.0 || v < -2147483648.0) d[i] = (int32_t)0x80000000;
+                else d[i] = (int32_t)v;
+            }
+            evex_write_reg(emu, reg, res, nelem * 4, 4, vex.evex_aaa, vex.evex_z);
+            return addr;
+        }
+    }
+    return 0;
+}
+
 // EVEX broadcasts (66 0F38): 18=vbroadcastss, 19=vbroadcastsd,
 // 1A=vbroadcastf32x4(W0)/f64x2(W1), 1B=vbroadcastf32x8(W0)/f64x4(W1).
 static uintptr_t evex_do_bcast(x64emu_t* emu, vex_t vex, uintptr_t addr, uint8_t opcode)
@@ -931,6 +1292,40 @@ static uintptr_t RunEVEX(x64emu_t* emu, vex_t vex, uintptr_t addr, int* handled)
                 }
                 break;
 
+            case 0x5A: case 0x5B: case 0xE6:
+                if((opcode == 0x5B && !vex.rex.w && (vex.p == VEX_P_NONE || vex.p == VEX_P_66 || vex.p == VEX_P_F3))
+                   || (opcode == 0x5A && ((vex.p == VEX_P_NONE && !vex.rex.w) || (vex.p == VEX_P_66 && vex.rex.w)))
+                   || (opcode == 0xE6 && ((vex.p == VEX_P_F3 && !vex.rex.w) || ((vex.p == VEX_P_66 || vex.p == VEX_P_F2) && vex.rex.w)))) {
+                    *handled = 1;
+                    return evex_do_cvt(emu, vex, addr + 1, opcode);
+                }
+                break;
+
+            case 0x64: case 0x65: case 0x66:
+                if(vex.p == VEX_P_66 && !vex.rex.w) {
+                    *handled = 1;
+                    return evex_do_cmp_to_k(emu, vex, addr + 1, 1 << (opcode - 0x64), 2, 0, 0);
+                }
+                break;
+
+            case 0x74: case 0x75: case 0x76:
+                if(vex.p == VEX_P_66 && !vex.rex.w) {
+                    *handled = 1;
+                    return evex_do_cmp_to_k(emu, vex, addr + 1, 1 << (opcode - 0x74), 1, 0, 0);
+                }
+                break;
+
+            case 0xC2:
+                if(vex.p == VEX_P_NONE && !vex.rex.w) {
+                    *handled = 1;
+                    return evex_do_cmp_to_k(emu, vex, addr + 1, 4, 5, 1, 0);
+                }
+                if(vex.p == VEX_P_66 && vex.rex.w) {
+                    *handled = 1;
+                    return evex_do_cmp_to_k(emu, vex, addr + 1, 8, 5, 1, 0);
+                }
+                break;
+
             case 0xC6:
                 if(vex.p == VEX_P_NONE && !vex.rex.w) {
                     *handled = 1;
@@ -957,9 +1352,60 @@ static uintptr_t RunEVEX(x64emu_t* emu, vex_t vex, uintptr_t addr, int* handled)
             case 0x18: case 0x19: case 0x1A: case 0x1B:
                 *handled = 1;
                 return evex_do_bcast(emu, vex, addr + 1, opcode);
+            case 0x26:
+                *handled = 1;
+                return evex_do_cmp_to_k(emu, vex, addr + 1, vex.rex.w ? 2 : 1, 3, 0, 0);
+            case 0x27:
+                *handled = 1;
+                return evex_do_cmp_to_k(emu, vex, addr + 1, vex.rex.w ? 8 : 4, 3, 0, 0);
+            case 0x29:
+                if(vex.rex.w) {
+                    *handled = 1;
+                    return evex_do_cmp_to_k(emu, vex, addr + 1, 8, 1, 0, 0);
+                }
+                break;
+            case 0x37:
+                if(vex.rex.w) {
+                    *handled = 1;
+                    return evex_do_cmp_to_k(emu, vex, addr + 1, 8, 2, 0, 0);
+                }
+                break;
             case 0x40:
                 *handled = 1;
                 return evex_do_pmull(emu, vex, addr + 1);
+            case 0x58:
+                if(!vex.rex.w) { *handled = 1; return evex_do_pbcast(emu, vex, addr + 1, 4, 0); }
+                break;
+            case 0x59:
+                if(vex.rex.w)  { *handled = 1; return evex_do_pbcast(emu, vex, addr + 1, 8, 0); }
+                break;
+            case 0x64: case 0x65:
+                *handled = 1;
+                return evex_do_blendm(emu, vex, addr + 1, vex.rex.w ? 8 : 4);
+            case 0x66:
+                *handled = 1;
+                return evex_do_blendm(emu, vex, addr + 1, vex.rex.w ? 2 : 1);
+            case 0x78:
+                if(!vex.rex.w) { *handled = 1; return evex_do_pbcast(emu, vex, addr + 1, 1, 0); }
+                break;
+            case 0x79:
+                if(!vex.rex.w) { *handled = 1; return evex_do_pbcast(emu, vex, addr + 1, 2, 0); }
+                break;
+            case 0x7A:
+                if(!vex.rex.w) { *handled = 1; return evex_do_pbcast(emu, vex, addr + 1, 1, 1); }
+                break;
+            case 0x7B:
+                if(!vex.rex.w) { *handled = 1; return evex_do_pbcast(emu, vex, addr + 1, 2, 1); }
+                break;
+            case 0x7C:
+                *handled = 1;
+                return evex_do_pbcast(emu, vex, addr + 1, vex.rex.w ? 8 : 4, 1);
+            case 0x88: case 0x89:
+                *handled = 1;
+                return evex_do_compress_expand(emu, vex, addr + 1, 0, vex.rex.w ? 8 : 4);
+            case 0x8A: case 0x8B:
+                *handled = 1;
+                return evex_do_compress_expand(emu, vex, addr + 1, 1, vex.rex.w ? 8 : 4);
             case 0x90: case 0x91: case 0x92: case 0x93:
             case 0xA0: case 0xA1: case 0xA2: case 0xA3:
                 *handled = 1;
@@ -973,6 +1419,15 @@ static uintptr_t RunEVEX(x64emu_t* emu, vex_t vex, uintptr_t addr, int* handled)
                 *handled = 1;
                 return evex_do_fma(emu, vex, addr + 1, opcode);
         }
+    } else if(vex.m == VEX_M_0F38 && vex.p == VEX_P_F3) {
+        if(opcode == 0x26) {
+            *handled = 1;
+            return evex_do_cmp_to_k(emu, vex, addr + 1, vex.rex.w ? 2 : 1, 4, 0, 0);
+        }
+        if(opcode == 0x27) {
+            *handled = 1;
+            return evex_do_cmp_to_k(emu, vex, addr + 1, vex.rex.w ? 8 : 4, 4, 0, 0);
+        }
     } else if(vex.m == VEX_M_0F3A && vex.p == VEX_P_66) {
         switch(opcode) {
             case 0x01: case 0x04: case 0x05:
@@ -982,9 +1437,18 @@ static uintptr_t RunEVEX(x64emu_t* emu, vex_t vex, uintptr_t addr, int* handled)
             case 0x38: case 0x39: case 0x3A: case 0x3B:
                 *handled = 1;
                 return evex_do_ins_ext(emu, vex, addr + 1, opcode);
+            case 0x1E: case 0x1F:
+                *handled = 1;
+                return evex_do_cmp_to_k(emu, vex, addr + 1, vex.rex.w ? 8 : 4, 0, 1, (opcode == 0x1E));
             case 0x23: case 0x43:
                 *handled = 1;
                 return evex_do_shuf128(emu, vex, addr + 1);
+            case 0x25:
+                *handled = 1;
+                return evex_do_ternlog(emu, vex, addr + 1);
+            case 0x3E: case 0x3F:
+                *handled = 1;
+                return evex_do_cmp_to_k(emu, vex, addr + 1, vex.rex.w ? 2 : 1, 0, 1, (opcode == 0x3E));
         }
     }
 

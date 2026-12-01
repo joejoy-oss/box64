@@ -72,7 +72,7 @@ uintptr_t dynarec64_0F_0(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                         BEQZ_MARK(x1);
                         UDF();
                         MARK;
-                        MOV32w(xRAX, 0b111);
+                        MOV32w(xRAX, (!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) ? 0xE7 : 0b111);
                         MOV32w(xRDX, 0);
                         break;
                     case 0xE0:
