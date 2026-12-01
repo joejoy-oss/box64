@@ -68,6 +68,15 @@ void my_cpuid(x64emu_t* emu)
                         (0x8<<20)| // extended familly 20-27
                         (0x0<<28)| // reserved 28-31
                         0 ; // family and all, simulating a Ryzen 5 type of cpu
+            } else if(!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) {
+                R_RAX = (0x4<<0) | // stepping
+                        (0x5<<4) | // model (Skylake-X = 0x55)
+                        (0x6<<8) | // family 6
+                        (0x0<<12)| // Processor type
+                        (0x0<<14)| // reserved
+                        (0x5<<16)| // extended model
+                        (0x0<<20)| // extended family
+                        0 ; // family and all, simulating Skylake-X type of cpu
             } else {
                 R_RAX = (0x1<<0) | // stepping
                         (0x6<<4) | // model
