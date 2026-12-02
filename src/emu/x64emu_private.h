@@ -46,7 +46,7 @@ typedef struct x64test_s {
     int         memsize;
     int         test;
     int         clean;
-    uint8_t     mem[32];
+    uint8_t     mem[64];
 } x64test_t;
 
 #define FLAGS_NO_TF     7

@@ -239,7 +239,8 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 if (evex_next) {
                     addr = evex_next;
                     if (dyn->evex_zmm_active &&
-                        (ninst + 1 >= dyn->size ||
+                        (BOX64ENV(dynarec_test) ||
+                         ninst + 1 >= dyn->size ||
                          dyn->insts[ninst + 1].pred_sz > 1 ||
                          (dyn->insts[ninst + 1].pred_sz == 1 && dyn->insts[ninst + 1].pred[0] != ninst))) {
                         evex_zmm_flush(dyn, ninst, 0);

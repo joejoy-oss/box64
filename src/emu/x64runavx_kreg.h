@@ -24,7 +24,6 @@
 #ifndef _X64RUN_AVX_KREG_H
 #define _X64RUN_AVX_KREG_H
 
-#ifndef TEST_INTERPRETER
 
 // Element size in bytes for k<->k / k<->mem (90/91) and logic/test ops.
 // Note: kunpck (0x4B) uses its own (pp, W) mapping handled at the call site.
@@ -260,5 +259,4 @@ static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
     return addr;
 }
 
-#endif // TEST_INTERPRETER
 #endif // _X64RUN_AVX_KREG_H

@@ -57,7 +57,9 @@ uintptr_t TestAVX(x64test_t *test, vex_t vex, uintptr_t addr, int *step)
 uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
 #endif
 {
-#ifndef TEST_INTERPRETER
+#ifdef TEST_INTERPRETER
+    x64emu_t *emu = test->emu;
+#endif
     int vex_zmm_clear_dst = -1;
     // AVX-512 opmask (k) instructions are VEX-encoded across multiple (map, pp)
     // buckets, so route them centrally before the per-pp AVX handlers.
@@ -67,7 +69,13 @@ uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
         vex_zmm_clear_dst = vex_dest_xmm_reg(vex, PK(0), PK(1));
     if(vex.evex) {
         int handled = 0;
+#ifdef TEST_INTERPRETER
+        g_evex_active_test = test;
+#endif
         uintptr_t next = RunEVEX(emu, vex, addr, &handled);
+#ifdef TEST_INTERPRETER
+        g_evex_active_test = NULL;
+#endif
         if(handled)
             return next;
         // Not yet in RunEVEX: only allow legacy 128/256-bit VEX fallback when
@@ -76,10 +84,6 @@ uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             return 0;
         vex_zmm_clear_dst = vex_dest_xmm_reg(vex, PK(0), PK(1));
     }
-#else
-    if(vex.evex && (vex.ll > 1 || vex.evex_z || vex.evex_b || vex.evex_aaa || vex.rprime || vex.evex_v >= 16))
-        return 0;
-#endif
 #ifdef TEST_INTERPRETER
     if( (vex.m==VEX_M_0F) && (vex.p==VEX_P_NONE))
         addr = TestAVX_0F(test, vex, addr, step);
@@ -104,6 +108,9 @@ uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
     else if( (vex.m==VEX_M_0F3A) && (vex.p==VEX_P_F3))
         addr = TestAVX_F30F3A(test, vex, addr, step);
     else addr = 0;
+
+    if(addr && vex_zmm_clear_dst >= 0)
+        clearZMM_hi(emu, vex_zmm_clear_dst);
 #else
     uint8_t opcode = PK(0);
     if( (vex.m==VEX_M_0F) && (vex.p==VEX_P_NONE))

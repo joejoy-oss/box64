@@ -7,12 +7,14 @@
 #ifndef _X64RUN_AVX_EVEX_H
 #define _X64RUN_AVX_EVEX_H
 
-#ifndef TEST_INTERPRETER
 
 #include <math.h>
 #include <fenv.h>
 #include "signals.h"
 #include "emit_signals.h"
+#ifdef TEST_INTERPRETER
+static __thread x64test_t* g_evex_active_test = NULL;
+#endif
 
 // Vector length in bytes from EVEX.L'L (0->16, 1->32, 2->64).
 // Note: when EVEX.b=1 on register form (embedded rounding/SAE), vector length is 512 bits (64B).
@@ -222,7 +224,17 @@ static uintptr_t evex_do_mov(x64emu_t* emu, vex_t vex, uintptr_t addr, int store
                         memcpy((uint8_t*)ea + e * esz, (const uint8_t*)buf + e * esz, esz);
                 }
             } else {
+#ifdef TEST_INTERPRETER
+                if(g_evex_active_test) {
+                    g_evex_active_test->memaddr = ea;
+                    g_evex_active_test->memsize = vlen;
+                    memcpy(g_evex_active_test->mem, buf, vlen);
+                } else {
+                    memcpy((void*)ea, buf, vlen);
+                }
+#else
                 memcpy((void*)ea, buf, vlen);
+#endif
             }
         }
     }
@@ -3616,5 +3628,4 @@ static inline int vex_dest_xmm_reg(vex_t vex, uint8_t opcode, uint8_t nextop)
     return -1;
 }
 
-#endif // TEST_INTERPRETER
 #endif // _X64RUN_AVX_EVEX_H
