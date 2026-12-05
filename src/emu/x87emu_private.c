@@ -495,11 +495,11 @@ void fpu_xsave_mask(x64emu_t* emu, void* ed, int is32bits, uint64_t mask)
 {
     xsave64_t *p = (xsave64_t*)ed;
     xsaveheader_t *h = (xsaveheader_t*)(p+1);
-    uint32_t supported = (!is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) ? 0xE7 : 0b111;
+    uint32_t supported = (!is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) ? 0xE7 : 0b111;
     uint32_t rfbm = (supported & mask);
-    h->xstate_bv = (h->xstate_bv & ~mask) | rfbm;
+    h->xstate_bv = (h->xstate_bv & ~(uint64_t)rfbm) | rfbm;
     h->xcomp_bv = 0;
-    if(h->xstate_bv&0b001) {
+    if(rfbm&0b001) {
         int top = emu->top&7;
         int stack = 8-top;
         if(emu->fpu_tags == TAGS_EMPTY)
@@ -507,7 +507,6 @@ void fpu_xsave_mask(x64emu_t* emu, void* ed, int is32bits, uint64_t mask)
         emu->sw.f.F87_TOP = top;
         p->ControlWord = emu->cw.x16;
         p->StatusWord = emu->sw.x16;
-        p->MxCsr = emu->mxcsr.x32;
         uint8_t tags = 0;
         for (int i=0; i<8; ++i)
             tags |= (((emu->fpu_tags>>(i*2))&0b11)?0:1)<<i;
@@ -519,25 +518,26 @@ void fpu_xsave_mask(x64emu_t* emu, void* ed, int is32bits, uint64_t mask)
         for(int i=0; i<8; ++i)
             memcpy(&p->FloatRegisters[i].q[0], (i<stack)?&ST(i):&emu->mmx[i], sizeof(mmx87_regs_t));
     }
-    if(((h->xstate_bv&0b010)||(h->xstate_bv&0b100))&&!(h->xstate_bv&0b001)) {
+    if(rfbm & 0b110) {
         p->MxCsr = emu->mxcsr.x32;
+        p->MxCsr_Mask = 0x0000ffff;
     }
     // copy SSE regs
-    if(h->xstate_bv&0b10) {
+    if(rfbm&0b10) {
         for(int i=0; i<(is32bits?8:16); ++i)
             memcpy(&p->XmmRegisters[i], getXMM(emu, i), sizeof(sse_regs_t));
     }
-    if(h->xstate_bv&0b100) {
+    if(rfbm&0b100) {
         sse_regs_t* avx = (sse_regs_t*)(h+1);
         for(int i=0; i<(is32bits?8:16); ++i)
             memcpy(&avx[i], getYMM(emu, i), sizeof(sse_regs_t));
     }
     if(!is32bits && (supported & 0xE0)) {
-        if(h->xstate_bv & 0x20)
+        if(rfbm & 0x20)
             memcpy((uint8_t*)ed + 1088, emu->kreg, sizeof(emu->kreg));
-        if(h->xstate_bv & 0x40)
+        if(rfbm & 0x40)
             memcpy((uint8_t*)ed + 1152, emu->zmm_hi, sizeof(emu->zmm_hi));
-        if(h->xstate_bv & 0x80)
+        if(rfbm & 0x80)
             memcpy((uint8_t*)ed + 1664, emu->zmm_ext, sizeof(emu->zmm_ext));
     }
 }
@@ -558,7 +558,7 @@ void fpu_xrstor_mask(x64emu_t* emu, void* ed, int is32bits, uint64_t mask) {
     xsave64_t *p = (xsave64_t*)ed;
     xsaveheader_t *h = (xsaveheader_t*)(p+1);
     int compressed = (h->xcomp_bv>>63);
-    uint32_t supported = (!is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) ? 0xE7 : 0b111;
+    uint32_t supported = (!is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) ? 0xE7 : 0b111;
     uint32_t rfbm = (supported & mask);
     uint32_t to_restore = rfbm & h->xstate_bv;
     uint32_t to_init = rfbm & ~h->xstate_bv;
@@ -566,9 +566,6 @@ void fpu_xrstor_mask(x64emu_t* emu, void* ed, int is32bits, uint64_t mask) {
     if(to_restore&0b001) {
         emu->cw.x16 = p->ControlWord;
         emu->sw.x16 = p->StatusWord;
-        emu->mxcsr.x32 = p->MxCsr;
-        if(BOX64ENV(sse_flushto0))
-            applyFlushTo0(emu);
         emu->top = emu->sw.f.F87_TOP;
         uint8_t tags = p->TagWord;
         emu->fpu_tags = 0;
@@ -584,8 +581,10 @@ void fpu_xrstor_mask(x64emu_t* emu, void* ed, int is32bits, uint64_t mask) {
     } else if(to_init&0b001) {
         reset_fpu(emu);
     }
-    if(((to_restore&0b010)||(to_restore&0b100))&&!(to_restore&0b001)) {
+    if(rfbm & 0b110) {
         emu->mxcsr.x32 = p->MxCsr;
+        if(BOX64ENV(sse_flushto0))
+            applyFlushTo0(emu);
     }
     if(to_restore&0b010) {
         // copy SSE regs

@@ -1346,6 +1346,10 @@ if(DYNAREC)
 endif()
 
 set_source_files_properties(${OS_LINUX_SRC} ${ELFLOADER_SRC} ${INTERPRETER} ${WRAPPEDS} ${WRAPPEDS32} PROPERTIES COMPILE_OPTIONS "${CFLAGS}")
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set_property(SOURCE "${BOX64_ROOT}/src/emu/x64runavx.c" APPEND PROPERTY COMPILE_OPTIONS -frounding-math)
+endif()
+
 
 # creates git_head.h
 if(DYNAREC)

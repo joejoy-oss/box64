@@ -68,7 +68,7 @@ void my_cpuid(x64emu_t* emu)
                         (0x8<<20)| // extended familly 20-27
                         (0x0<<28)| // reserved 28-31
                         0 ; // family and all, simulating a Ryzen 5 type of cpu
-            } else if(!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) {
+            } else if(!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) {
                 R_RAX = (0x4<<0) | // stepping
                         (0x5<<4) | // model (Skylake-X = 0x55)
                         (0x6<<8) | // family 6
@@ -212,7 +212,7 @@ void my_cpuid(x64emu_t* emu)
         case 0x7:
             // extended bits...
             if(subleaf==0) {
-                int avx512_mask = (!box64_is32bits && BOX64ENV(avx) == 2) ? BOX64ENV(avx512) : 0;
+                int avx512_mask = (!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) ? BOX64ENV(avx512) : 0;
                 R_RAX = 0;
                 R_RBX = 1<<0 // FSGSBASE
                         | (BOX64ENV(avx)?1:0)<<3  // BMI1
@@ -273,7 +273,7 @@ void my_cpuid(x64emu_t* emu)
             // Processor Extended State Enumeration Main Leaf / Sub Leaf
             switch(subleaf) {
             case 0:
-                if(!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) {
+                if(!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) {
                     R_RAX = 0xE7;       // x87 | SSE | AVX | opmask | ZMM_Hi256 | Hi16_ZMM
                     R_RBX = 2688;       // size of xsave/xrstor with AVX-512
                     R_RCX = 2688;       // maximum size of xsave area
@@ -297,7 +297,7 @@ void my_cpuid(x64emu_t* emu)
                 break;
             case 5:
                 // component 5: opmask (k0..k7)
-                if(!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) {
+                if(!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) {
                     R_RAX = 64;
                     R_RBX = 1088;
                 } else {
@@ -307,7 +307,7 @@ void my_cpuid(x64emu_t* emu)
                 break;
             case 6:
                 // component 6: ZMM_Hi256 (zmm0..15 upper 256 bits)
-                if(!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) {
+                if(!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) {
                     R_RAX = 512;
                     R_RBX = 1152;
                 } else {
@@ -317,7 +317,7 @@ void my_cpuid(x64emu_t* emu)
                 break;
             case 7:
                 // component 7: Hi16_ZMM (zmm16..31 full 512 bits)
-                if(!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) {
+                if(!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) {
                     R_RAX = 1024;
                     R_RBX = 1664;
                 } else {

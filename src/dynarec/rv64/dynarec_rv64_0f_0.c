@@ -70,10 +70,27 @@ uintptr_t dynarec64_0F_0(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                         INST_NAME("XGETBV");
                         ZEXTW2(x1, xRCX);
                         BEQZ_MARK(x1);
-                        UDF();
+                        SETFLAGS(X_ALL, SF_SET_NODF, NAT_FLAGS_NOFUSION);
+                        GETIP(ip, x7);
+                        STORE_XEMU_CALL(x3);
+                        CALL(const_native_priv, -1, 0, 0);
+                        LOAD_XEMU_CALL();
+                        jump_to_epilog(dyn, 0, xRIP, ninst);
+                        CLEARIP();
                         MARK;
-                        MOV32w(xRAX, (!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) ? 0xE7 : 0b111);
+                        MOV32w(xRAX, (!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) ? 0xE7 : 0b111);
                         MOV32w(xRDX, 0);
+                        break;
+                    case 0xD1:
+                        INST_NAME("XSETBV");
+                        SETFLAGS(X_ALL, SF_SET_NODF, NAT_FLAGS_NOFUSION);
+                        GETIP(ip, x7);
+                        STORE_XEMU_CALL(x3);
+                        CALL(const_native_priv, -1, 0, 0);
+                        LOAD_XEMU_CALL();
+                        jump_to_epilog(dyn, 0, xRIP, ninst);
+                        *need_epilog = 0;
+                        *ok = 0;
                         break;
                     case 0xE0:
                     case 0xE1:

@@ -51,7 +51,11 @@ static int rv64_vex_dest_xmm_reg(vex_t vex, uint8_t opcode, uint8_t nextop)
         switch (opcode) {
             case 0x77: case 0xAE:
             case 0x2C: case 0x2D: case 0x2E: case 0x2F:
-            case 0x50: case 0xD7:
+            case 0x41: case 0x42: case 0x44: case 0x45:
+            case 0x46: case 0x47: case 0x4A: case 0x4B:
+            case 0x50: case 0xC5: case 0xD7: case 0xF7:
+            case 0x90: case 0x91: case 0x92: case 0x93:
+            case 0x98: case 0x99:
                 return -1;
             case 0x7E:
                 return (vex.p == VEX_P_F3) ? reg : -1;
@@ -76,9 +80,11 @@ static int rv64_vex_dest_xmm_reg(vex_t vex, uint8_t opcode, uint8_t nextop)
     }
     if (vex.m == VEX_M_0F3A) {
         switch (opcode) {
-            case 0x14: case 0x15: case 0x16: case 0x17: case 0xF0:
+            case 0x14: case 0x15: case 0x16: case 0x17:
+            case 0x30: case 0x31: case 0x32: case 0x33:
+            case 0xF0:
                 return -1;
-            case 0x19: case 0x39:
+            case 0x19: case 0x1D: case 0x39:
                 return (mod == 3) ? rm : -1;
             default:
                 return reg;
@@ -198,6 +204,15 @@ uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int n
             SD(xZR, x7, 8);
             SD(xZR, x7, 16);
             SD(xZR, x7, 24);
+            if (!vex.evex && !vex.rex.is32bits && vex.m == VEX_M_0F38 && vex.p == VEX_P_66 && opcode >= 0x90 && opcode <= 0x93) {
+                // AVX2 gather also clears its vector mask operand (vvvv), so zero zmm_hi[vex.v].
+                MOV64x(x7, offsetof(x64emu_t, zmm_hi) + (size_t)vex.v * 32);
+                ADD(x7, xEmu, x7);
+                SD(xZR, x7, 0);
+                SD(xZR, x7, 8);
+                SD(xZR, x7, 16);
+                SD(xZR, x7, 24);
+            }
         }
     }
 

@@ -233,6 +233,7 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             GETGX;
             if(isnan(GX->f[0]) || isnan(EX->f[0])) {
                 SET_FLAG(F_ZF); SET_FLAG(F_PF); SET_FLAG(F_CF);
+                if(opcode == 0x2F) emu->mxcsr.f.MXCSR_IE = 1;
             } else if(isgreater(GX->f[0], EX->f[0])) {
                 CLEAR_FLAG(F_ZF); CLEAR_FLAG(F_PF); CLEAR_FLAG(F_CF);
             } else if(isless(GX->f[0], EX->f[0])) {

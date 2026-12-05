@@ -1,0 +1,5 @@
+cmp=0000555500009249 cmpb=6d809249
+cvt_f=c2b60000 42d00000 cvt_i=-8 11 cvt_d=1.250 cvt_f2=11.000 cvt_i2=-8 11
+perm=-52 65 -26 91 shuf=-65 -52 -91 -78
+comp=-78 0 0 exp=0 0 0 cmem=-91 52 -99 mstore=-88 -78 104
+gather=80 5 0 10 scatter=10 -1 5 80

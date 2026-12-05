@@ -1,0 +1,41 @@
+vmulpd         1b80 k=ff 7fefffffffffffff 4000000000000000 0000000000000000 | sig=8 code=4 csr=1b88 rip=1 dst_unchanged=1
+vmulsd         1b80 k=ff 7fefffffffffffff 4000000000000000 0000000000000000 | sig=8 code=4 csr=1b88 rip=1 dst_unchanged=1
+vmulpd         1b80 k=ff 7fefffffffffffff 4000000000000001 0000000000000000 | sig=8 code=4 csr=1ba8 rip=1 dst_unchanged=1
+vmulsd         1b80 k=ff 7fefffffffffffff 4000000000000001 0000000000000000 | sig=8 code=4 csr=1ba8 rip=1 dst_unchanged=1
+vmulpd         1780 k=ff 0010000000000000 3fe0000000000000 0000000000000000 | sig=8 code=5 csr=1790 rip=1 dst_unchanged=1
+vmulpd         1780 k=ff 0010000000000000 3fb0000000000001 0000000000000000 | sig=8 code=5 csr=1790 rip=1 dst_unchanged=1
+vmulsd         1780 k=ff 0010000000000000 3fb0000000000001 0000000000000000 | sig=8 code=5 csr=1790 rip=1 dst_unchanged=1
+vmulpd         1780 k=ff 0010000000000001 3fb0000000000001 0000000000000000 | sig=8 code=5 csr=17b0 rip=1 dst_unchanged=1
+vmulsd         1780 k=ff 0010000000000001 3fb0000000000001 0000000000000000 | sig=8 code=5 csr=17b0 rip=1 dst_unchanged=1
+vmulpd         1f80 k=ff 7fefffffffffffff 4000000000000000 0000000000000000 | sig=0 code=0 csr=1fa8 out=7ff0000000000000
+vmulpd         3b80 k=ff 7fefffffffffffff 4000000000000000 0000000000000000 | sig=8 code=4 csr=3b88 rip=1 dst_unchanged=1
+vmulpd         5b80 k=ff 7fefffffffffffff 4000000000000001 0000000000000000 | sig=8 code=4 csr=5ba8 rip=1 dst_unchanged=1
+vmulpd         7780 k=ff 0010000000000000 3fb0000000000001 0000000000000000 | sig=8 code=5 csr=7790 rip=1 dst_unchanged=1
+vmulpd-ru-sae  1b80 k=ff 7fefffffffffffff 4000000000000000 0000000000000000 | sig=0 code=0 csr=1b80 out=7ff0000000000000
+vmulpd-rd-sae  1780 k=ff 0010000000000000 3fb0000000000001 0000000000000000 | sig=0 code=0 csr=1780 out=0001000000000000
+vmulpd-mask    1b80 k=00 7fefffffffffffff 4000000000000000 0000000000000000 | sig=0 code=0 csr=1b80 out=7fefffffffffffff
+vmulpd-mask    1b80 k=01 7fefffffffffffff 4000000000000000 0000000000000000 | sig=8 code=4 csr=1b88 rip=1 dst_unchanged=1
+vmulpd-mask    1780 k=00 0010000000000000 3fb0000000000001 0000000000000000 | sig=0 code=0 csr=1780 out=0010000000000000
+vdivpd         1b80 k=ff 3ff0000000000000 0000000000000001 0000000000000000 | sig=8 code=4 csr=1b8a rip=1 dst_unchanged=1
+vdivsd         1b80 k=ff 3ff0000000000000 0000000000000001 0000000000000000 | sig=8 code=4 csr=1b8a rip=1 dst_unchanged=1
+vdivpd         1b80 k=ff 4008000000000000 0000000000000001 0000000000000000 | sig=8 code=4 csr=1b8a rip=1 dst_unchanged=1
+vdivpd         1b80 k=ff 3ff0000000000000 0000000000000003 0000000000000000 | sig=8 code=4 csr=1baa rip=1 dst_unchanged=1
+vdivpd         1780 k=ff 0000000000000001 4000000000000000 0000000000000000 | sig=8 code=5 csr=1792 rip=1 dst_unchanged=1
+vdivsd         1780 k=ff 0000000000000001 4000000000000000 0000000000000000 | sig=8 code=5 csr=1792 rip=1 dst_unchanged=1
+vdivpd         1780 k=ff 0000000000000001 4008000000000000 0000000000000000 | sig=8 code=5 csr=17b2 rip=1 dst_unchanged=1
+vdivsd         1780 k=ff 0000000000000001 4008000000000000 0000000000000000 | sig=8 code=5 csr=17b2 rip=1 dst_unchanged=1
+vaddpd         1b80 k=ff 7fefffffffffffff 7fefffffffffffff 0000000000000000 | sig=8 code=4 csr=1b88 rip=1 dst_unchanged=1
+vaddsd         1b80 k=ff 7fefffffffffffff 7fefffffffffffff 0000000000000000 | sig=8 code=4 csr=1b88 rip=1 dst_unchanged=1
+vaddpd         1b80 k=ff 7fefffffffffffff 7fdfffffffffffff 0000000000000000 | sig=8 code=4 csr=1ba8 rip=1 dst_unchanged=1
+vsubpd         1b80 k=ff 7fefffffffffffff ffefffffffffffff 0000000000000000 | sig=8 code=4 csr=1b88 rip=1 dst_unchanged=1
+vsubsd         1b80 k=ff 7fefffffffffffff ffefffffffffffff 0000000000000000 | sig=8 code=4 csr=1b88 rip=1 dst_unchanged=1
+vsubpd         1b80 k=ff 7fefffffffffffff ffdfffffffffffff 0000000000000000 | sig=8 code=4 csr=1ba8 rip=1 dst_unchanged=1
+vfmadd132pd    1b80 k=ff 7fefffffffffffff 4000000000000000 4000000000000000 | sig=8 code=4 csr=1ba8 rip=1 dst_unchanged=1
+vfmadd132sd    1b80 k=ff 7fefffffffffffff 4000000000000000 4000000000000000 | sig=8 code=4 csr=1ba8 rip=1 dst_unchanged=1
+vfmadd132pd    1b80 k=ff 3ff0000000000000 7fefffffffffffff 7fefffffffffffff | sig=8 code=4 csr=1b88 rip=1 dst_unchanged=1
+vfmadd132sd    1b80 k=ff 3ff0000000000000 7fefffffffffffff 7fefffffffffffff | sig=8 code=4 csr=1b88 rip=1 dst_unchanged=1
+vfmadd132pd    1780 k=ff 3fe0000000000000 0000000000000001 0000000000000001 | sig=8 code=5 csr=1792 rip=1 dst_unchanged=1
+vfmadd132sd    1780 k=ff 3fe0000000000000 0000000000000001 0000000000000001 | sig=8 code=5 csr=1792 rip=1 dst_unchanged=1
+vfmadd132pd    1780 k=ff 0000000000000001 0000000000000001 0000000000000001 | sig=8 code=5 csr=17b2 rip=1 dst_unchanged=1
+vfmadd132pd-k  1b80 k=00 7fefffffffffffff 4000000000000000 4000000000000000 | sig=0 code=0 csr=1b80 out=7fefffffffffffff
+vfmadd132pd-k  1b80 k=01 3ff0000000000000 7fefffffffffffff 7fefffffffffffff | sig=8 code=4 csr=1b88 rip=1 dst_unchanged=1

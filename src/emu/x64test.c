@@ -15,6 +15,14 @@
 #include "x64test.h"
 #include "x64emu_private.h"
 #include "x64run_private.h"
+
+typedef struct {
+    uintptr_t addr;
+    uint8_t   size;
+    uint8_t   data[8];
+} evex_shadow_write_t;
+__thread evex_shadow_write_t g_evex_shadow_writes[64];
+__thread int g_evex_shadow_nwrites = 0;
 #include "x64primop.h"
 #include "x64trace.h"
 #include "x87emu_private.h"
@@ -194,6 +202,22 @@ void x64test_check(x64emu_t* ref, uintptr_t ip)
             )
         }
     }
+    if(g_evex_shadow_nwrites) {
+        for(int w = 0; w < g_evex_shadow_nwrites; ++w) {
+            evex_shadow_write_t* sw = &g_evex_shadow_writes[w];
+            if(!duplicate && memcmp(sw->data, (void*)sw->addr, sw->size)) {
+                BANNER(
+                printf_log(LOG_NONE, "EVEX MEM[%d]: @%p (sz=%u):\n", w, (void*)sw->addr, sw->size);
+                for(int i = 0; i < sw->size; ++i)
+                    printf_log_prefix(0, LOG_NONE, " %02x", ((uint8_t*)sw->addr)[i]);
+                printf_log_prefix(0, LOG_NONE, "\n");
+                for(int i = 0; i < sw->size; ++i)
+                    printf_log_prefix(0, LOG_NONE, " %02x", sw->data[i]);
+                printf_log_prefix(0, LOG_NONE, "\n");
+                )
+            }
+        }
+    }
     if(banner) { // there was an error, re-sync!
         CopyEmu(emu, ref);
         emu->tlsdata = ref->tlsdata;
@@ -227,6 +251,7 @@ void x64test_step(x64emu_t* ref, uintptr_t ip)
     }
     // do a dry single step
     test->memsize = 0;
+    g_evex_shadow_nwrites = 0;
     test->clean = 1;
     ref->old_ip = ip;
 

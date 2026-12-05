@@ -245,39 +245,47 @@ void native_fld(x64emu_t* emu, uint8_t* ed)
 
 void native_ud(x64emu_t* emu)
 {
-    if(BOX64ENV(dynarec_test))
+    if(BOX64ENV(dynarec_test)) {
         emu->test.test = 0;
+        emu->test.clean = 0;
+    }
     EmitSignal(emu, X64_SIGILL, (void*)R_RIP, 0);
 }
 
 void native_br(x64emu_t* emu)
 {
-    if(BOX64ENV(dynarec_test))
+    if(BOX64ENV(dynarec_test)) {
         emu->test.test = 0;
+        emu->test.clean = 0;
+    }
     EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xb09d);
 }
 
 void native_priv(x64emu_t* emu)
 {
     emu->test.test = 0;
+    emu->test.clean = 0;
     EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
 }
 
 void native_gpf(x64emu_t* emu)
 {
     emu->test.test = 0;
+    emu->test.clean = 0;
     EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0); // same effect has private opcode?
 }
 
 void native_int(x64emu_t* emu, int num)
 {
     emu->test.test = 0;
+    emu->test.clean = 0;
     EmitInterruption(emu, num, (void*)R_RIP);
 }
 #ifndef _WIN32
 void native_wineint(x64emu_t* emu, int num)
 {
     emu->test.test = 0;
+    emu->test.clean = 0;
     EmitWineInt(emu, num, (void*)R_RIP);
 }
 #endif
@@ -293,6 +301,7 @@ void native_int3(x64emu_t* emu)
 void native_div0(x64emu_t* emu)
 {
     emu->test.test = 0;
+    emu->test.clean = 0;
     EmitDiv0(emu, (void*)R_RIP, 1);
 }
 

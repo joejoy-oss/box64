@@ -17,6 +17,7 @@ typedef struct i386_ucontext_s i386_ucontext_t;
 #define ERR_UNIMPL  1
 #define ERR_DIVBY0  2
 #define ERR_ILLEGAL 4
+#define ERR_INTERPRET_NEXT 8  // DynaRec side exit: execute the instruction at RIP in Run()
 
 typedef struct forkpty_s {
     void*    amaster;

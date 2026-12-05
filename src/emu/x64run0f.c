@@ -119,15 +119,21 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
                     EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0);
                     #endif
                     break;
-                case 0xD0:
-                    if(R_RCX) {
+                case 0xD0:  /* XGETBV */
+                    if(R_ECX) {
                         #ifndef TEST_INTERPRETER
-                        EmitSignal(emu, X64_SIGILL, (void*)R_RIP, 0);
+                        EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0);
                         #endif
                     } else {
-                        R_RAX = (!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512)) ? 0xE7 : 0b111;
+                        R_RAX = (!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) ? 0xE7 : 0b111;
                         R_RDX = 0;
                     }
+                    break;
+                case 0xD1:  /* XSETBV */
+                    // privileged instruction: #GP(0) in user mode (CPL > 0)
+                    #ifndef TEST_INTERPRETER
+                    EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0);
+                    #endif
                     break;
                 case 0xE0:
                 case 0xE1:

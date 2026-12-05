@@ -242,7 +242,7 @@ void EmuRun(x64emu_t* emu, int use_dynarec, int no_alt)
                 dynarec_log(LOG_DEBUG, "Setjmp EmuRun, fs=0x%x will %sskip dynarec next\n", emu->segs[_FS], (skip==3)?"not ":"");
                 #ifdef DYNAREC
                 if(BOX64ENV(dynarec_test)) {
-                    if(emu->test.clean)
+                    if(emu->test.clean && emu->test.test)
                         x64test_check(emu, R_RIP);
                     emu->test.clean = 0;
                 }
@@ -272,6 +272,10 @@ void EmuRun(x64emu_t* emu, int use_dynarec, int no_alt)
             if(newis32bits!=is32bits) {
                 is32bits = newis32bits;
                 running32bits = 1;
+            }
+            if(emu->error & ERR_INTERPRET_NEXT) {
+                emu->error &= ~ERR_INTERPRET_NEXT;
+                skip = 1;
             }
             dynablock_t* block = (skip || ACCESS_FLAG(F_TF))?NULL:fastDBGetBlock(emu, R_RIP, 1, is32bits);
             #ifdef HAVE_ALTJUMP

@@ -198,7 +198,7 @@ void EmitWineInt(x64emu_t* emu, int num, void* addr)
 
         // TODO: do I need to really setup 2 stack frame? That doesn't seems right!
         // setup stack frame
-        int avx512_sig = (!box64_is32bits && BOX64ENV(avx) == 2 && BOX64ENV(avx512));
+        int avx512_sig = (!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1));
         uint64_t xsave_mask = avx512_sig ? 0xE7 : 0b111;
         frame -= avx512_sig ? 2688 : (512+64+16*16);
         frame &= ~63ULL;
