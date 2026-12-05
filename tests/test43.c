@@ -252,10 +252,74 @@ static void test_class3_partial_xsave(void)
            m_res[0], m_res[1], m_res[2], m_res[3]);
 }
 
+// Class 4: VEX VPCMP[EI]STR[MI] implicit dest zmm_hi + EVEX->SSE2 (0x66) ZMM cache flush
+static void test_class4_pcmpstr_and_sse_flush(void)
+{
+    uint64_t z0_init[8], z1_init[8], z0_out[8], z1_out[8];
+    for (int i = 0; i < 8; ++i) {
+        z0_init[i] = 0xAA00000000000000ULL | (uint64_t)i;
+        z1_init[i] = 0xBB00000000000000ULL | (uint64_t)i;
+    }
+
+    // 4a. VPCMPESTRM xmm1, xmm2, 0x01 -> implicit XMM0 dest (zmm0_hi zeroed, zmm1_hi preserved)
+    __asm__ volatile(
+        "vmovdqu64 %2, %%zmm0\n\t"
+        "vmovdqu64 %3, %%zmm1\n\t"
+        "vmovdqu64 %3, %%zmm2\n\t"
+        "mov $4, %%eax\n\t"
+        "mov $4, %%edx\n\t"
+        "vpcmpestrm $0x01, %%xmm2, %%xmm1\n\t"
+        "vmovdqu64 %%zmm0, %0\n\t"
+        "vmovdqu64 %%zmm1, %1\n\t"
+        : "=m"(z0_out), "=m"(z1_out)
+        : "m"(z0_init), "m"(z1_init)
+        : "eax", "edx", "zmm0", "zmm1", "zmm2", "cc", "memory");
+    printf("c4_vpcmpestrm z0_hi=%016llx z1_hi=%016llx\n",
+           (unsigned long long)z0_out[4], (unsigned long long)z1_out[4]);
+
+    // 4b. VPCMPESTRI xmm1, xmm2, 0x01 -> implicit ECX dest (both zmm0_hi and zmm1_hi preserved)
+    __asm__ volatile(
+        "vmovdqu64 %2, %%zmm0\n\t"
+        "vmovdqu64 %3, %%zmm1\n\t"
+        "vmovdqu64 %3, %%zmm2\n\t"
+        "mov $4, %%eax\n\t"
+        "mov $4, %%edx\n\t"
+        "vpcmpestri $0x01, %%xmm2, %%xmm1\n\t"
+        "vmovdqu64 %%zmm0, %0\n\t"
+        "vmovdqu64 %%zmm1, %1\n\t"
+        : "=m"(z0_out), "=m"(z1_out)
+        : "m"(z0_init), "m"(z1_init)
+        : "eax", "ecx", "edx", "zmm0", "zmm1", "zmm2", "cc", "memory");
+    printf("c4_vpcmpestri z0_hi=%016llx z1_hi=%016llx\n",
+           (unsigned long long)z0_out[4], (unsigned long long)z1_out[4]);
+
+    // 4c. EVEX RVV (vpexpandd zmm21{k1}{z}, zmm21) followed directly by legacy SSE2 (66 0F FE C4: paddd xmm0, xmm4)
+    uint32_t z21_in[16], z21_out[16], x0_in[4] = {1, 2, 3, 4}, x4_in[4] = {10, 20, 30, 40}, x0_out[4];
+    for (int i = 0; i < 16; ++i) z21_in[i] = 0x100u + (uint32_t)i;
+    __asm__ volatile(
+        "mov $0x5555, %%eax\n\t"
+        "kmovw %%eax, %%k1\n\t"
+        "vmovdqu32 %2, %%zmm21\n\t"
+        "movdqu %3, %%xmm0\n\t"
+        "movdqu %4, %%xmm4\n\t"
+        "vpexpandd %%zmm21, %%zmm21%{%%k1%}%{z%}\n\t"
+        ".byte 0x66, 0x0f, 0xfe, 0xc4\n\t" /* paddd xmm0, xmm4 (legacy 0x66 SSE2) */
+        "vpaddd %%zmm21, %%zmm21, %%zmm21\n\t" /* reads zmm21 from ZMM cache! */
+        "vmovdqu32 %%zmm21, %0\n\t"
+        "movdqu %%xmm0, %1\n\t"
+        : "=m"(z21_out), "=m"(x0_out)
+        : "m"(z21_in), "m"(x0_in), "m"(x4_in)
+        : "eax", "k1", "zmm0", "zmm2", "zmm4", "zmm21", "memory");
+    printf("c4_evex_sse2_flush z21=%08x,%08x,%08x,%08x x0=%u,%u,%u,%u\n",
+           z21_out[0], z21_out[1], z21_out[2], z21_out[3],
+           x0_out[0], x0_out[1], x0_out[2], x0_out[3]);
+}
+
 int main(void)
 {
     test_class1_aliasing();
     test_class2_vex_zmm_hi();
     test_class3_partial_xsave();
+    test_class4_pcmpstr_and_sse_flush();
     return 0;
 }

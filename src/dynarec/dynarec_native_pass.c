@@ -336,6 +336,10 @@ uintptr_t native_pass(dynarec_native_t* dyn, uintptr_t addr, int alternate, int 
             pk = PK(0);
             prefix = x64_prefix_kind[pk];
         }
+        #ifdef RV64
+        if (dyn->evex_zmm_active && (rex.isf0 || rex.is66 || rex.rep || rex.rex || pk != 0x62))
+            evex_zmm_flush(dyn, ninst, 0);
+        #endif
         if(rex.isf0) {
             if(rex.is66 && !rex.w)
                 addr = dynarec64_66F0(dyn, addr, ip, ninst, rex, &ok, &need_epilog);

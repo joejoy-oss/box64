@@ -4257,8 +4257,11 @@ static inline int vex_dest_xmm_reg(vex_t vex, uint8_t opcode, uint8_t nextop)
         switch(opcode) {
             case 0x14: case 0x15: case 0x16: case 0x17:
             case 0x30: case 0x31: case 0x32: case 0x33:
+            case 0x61: case 0x63:
             case 0xF0:
                 return -1;
+            case 0x60: case 0x62:
+                return 0;
             case 0x19: case 0x1D: case 0x39:
                 return (mod == 3) ? rm : -1;
             default:
