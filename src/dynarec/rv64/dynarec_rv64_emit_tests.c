@@ -20,6 +20,22 @@
 #include "dynarec_rv64_functions.h"
 #include "../dynarec_helper.h"
 
+void emit_comis_ie(dynarec_rv64_t* dyn, int ninst, int left, int right, int is_double)
+{
+    if (is_double) {
+        FEQD(x2, left, left);
+        FEQD(x3, right, right);
+    } else {
+        FEQS(x2, left, left);
+        FEQS(x3, right, right);
+    }
+    AND(x2, x2, x3);
+    BNEZ(x2, 4 + 3 * 4); // skip LWU + ORI + SW when both operands are ordered
+    LWU(x3, xEmu, offsetof(x64emu_t, mxcsr));
+    ORI(x3, x3, 1);
+    SW(x3, xEmu, offsetof(x64emu_t, mxcsr));
+}
+
 void emit_comis(dynarec_rv64_t* dyn, int ninst, int left, int right, int is_double)
 {
     CLEAR_FLAGS();

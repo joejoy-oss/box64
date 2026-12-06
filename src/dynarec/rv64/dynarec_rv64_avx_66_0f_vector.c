@@ -234,17 +234,8 @@ uintptr_t dynarec64_AVX_66_0F_vector(dynarec_rv64_t* dyn, uintptr_t addr, uintpt
                 d1 = fpu_get_scratch(dyn);
                 FLD(d1, ed, fixedaddress);
             }
+            if (opcode == 0x2F) emit_comis_ie(dyn, ninst, d0, d1, 1);
             emit_comis(dyn, ninst, d0, d1, 1);
-            if (opcode == 0x2F) {
-                FEQD(x2, d0, d0);
-                FEQD(x3, d1, d1);
-                AND(x2, x2, x3);
-                BNEZ_MARK(x2);
-                LWU(x3, xEmu, offsetof(x64emu_t, mxcsr));
-                ORI(x3, x3, 1);
-                SW(x3, xEmu, offsetof(x64emu_t, mxcsr));
-                MARK;
-            }
             break;
         case 0x50:
             INST_NAME("VMOVMSKPD Gd, Ex");

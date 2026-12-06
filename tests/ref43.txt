@@ -16,3 +16,6 @@ c3_xsave_mxcsr_mask m1=11223344 m2=0000ffff m4=0000ffff m6=0000ffff
 c4_vpcmpestrm z0_hi=0000000000000000 z1_hi=bb00000000000004
 c4_vpcmpestri z0_hi=aa00000000000004 z1_hi=bb00000000000004
 c4_evex_sse2_flush z21=00000200,00000000,00000202,00000000 x0=11,22,33,44
+c5_gather_cache full=2000,2004,2008,2012 hi=0 zero=87040,87044 hi=0
+c5_vcomi s_ord=1/0 s_nan=45/1 d_ord=1/0 d_nan=45/1
+c5_fs_evex match=1

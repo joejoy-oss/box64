@@ -202,36 +202,6 @@ typedef struct x64emu_s {
 _Static_assert(offsetof(x64emu_t, kreg) > offsetof(x64emu_t, ymm256),
                "AVX-512 state must stay appended after legacy x64emu_t fields");
 
-static inline void getZMM(x64emu_t* emu, int n, uint64_t out[8])
-{
-    if(n < 16) {
-        for(int i = 0; i < 4; ++i) out[i]   = emu->ymm256[n].q[i];
-        for(int i = 0; i < 4; ++i) out[4+i] = emu->zmm_hi[n][i];
-    } else {
-        for(int i = 0; i < 8; ++i) out[i] = emu->zmm_ext[n-16][i];
-    }
-}
-
-static inline void setZMM(x64emu_t* emu, int n, const uint64_t in[8])
-{
-    if(n < 16) {
-        for(int i = 0; i < 4; ++i) emu->ymm256[n].q[i] = in[i];
-        for(int i = 0; i < 4; ++i) emu->zmm_hi[n][i]   = in[4+i];
-    } else {
-        for(int i = 0; i < 8; ++i) emu->zmm_ext[n-16][i] = in[i];
-    }
-}
-
-static inline void clearZMM_hi(x64emu_t* emu, int n)
-{
-    if(n < 16) {
-        emu->zmm_hi[n][0] = 0;
-        emu->zmm_hi[n][1] = 0;
-        emu->zmm_hi[n][2] = 0;
-        emu->zmm_hi[n][3] = 0;
-    }
-}
-
 #define EMUTYPE_NONE    0
 #define EMUTYPE_MAIN    1
 #define EMUTYPE_SIGNAL  2
@@ -257,6 +227,42 @@ static inline sse_regs_t* getYMM(x64emu_t* emu, int i)
     return box64_ymm_split ? &emu->ymm[i] : &emu->ymm256[i].r.hi;
 }
 #endif
+
+static inline void getZMM(x64emu_t* emu, int n, uint64_t out[8])
+{
+    if(n < 16) {
+        sse_regs_t* lo = getXMM(emu, n);
+        sse_regs_t* hi = getYMM(emu, n);
+        out[0] = lo->q[0]; out[1] = lo->q[1];
+        out[2] = hi->q[0]; out[3] = hi->q[1];
+        for(int i = 0; i < 4; ++i) out[4+i] = emu->zmm_hi[n][i];
+    } else {
+        for(int i = 0; i < 8; ++i) out[i] = emu->zmm_ext[n-16][i];
+    }
+}
+
+static inline void setZMM(x64emu_t* emu, int n, const uint64_t in[8])
+{
+    if(n < 16) {
+        sse_regs_t* lo = getXMM(emu, n);
+        sse_regs_t* hi = getYMM(emu, n);
+        lo->q[0] = in[0]; lo->q[1] = in[1];
+        hi->q[0] = in[2]; hi->q[1] = in[3];
+        for(int i = 0; i < 4; ++i) emu->zmm_hi[n][i] = in[4+i];
+    } else {
+        for(int i = 0; i < 8; ++i) emu->zmm_ext[n-16][i] = in[i];
+    }
+}
+
+static inline void clearZMM_hi(x64emu_t* emu, int n)
+{
+    if(n < 16) {
+        emu->zmm_hi[n][0] = 0;
+        emu->zmm_hi[n][1] = 0;
+        emu->zmm_hi[n][2] = 0;
+        emu->zmm_hi[n][3] = 0;
+    }
+}
 
 void EmitDiv0(x64emu_t* emu, void* addr, int code);
 #define INTR_RAISE_DIV0(emu) {emu->error |= ERR_DIVBY0;} // should rise a SIGFPE and not quit

@@ -398,7 +398,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
     (void)need_epilog;
 
     if (!cpuext.vector || cpuext.vlen < 64) return 0;
-    if (vex.ll > 2 || vex.rex.is67 || vex.rex.is32bits || vex.rex.offset)
+    if (vex.ll > 2 || vex.rex.is67 || vex.rex.is32bits || vex.rex.offset || vex.rex.seg)
         return 0;
     if (vex.evex_z && !vex.evex_aaa)
         return 0;
@@ -1071,8 +1071,8 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
 
             INST_NAME(is_scatter ? "EVEX VSCATTER" : "EVEX VGATHER");
             evex_zmm_cache_enter(dyn, ninst);
-            // Flush prior dirty ZMMs before potentially faulting memory ops.
-            evex_zmm_flush(dyn, ninst, 1);
+            // Flush and invalidate cached ZMMs before gather/scatter writes x64emu_t directly.
+            evex_zmm_flush(dyn, ninst, 0);
             addr++;
             nextop = F8;
             int mod = nextop >> 6;

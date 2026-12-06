@@ -149,18 +149,15 @@ static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
         kd = ((nextop >> 3) & 7) + (vex.rex.r << 3);
         rm = (nextop & 7) + (vex.rex.b << 3);
 
-        if(opcode == 0x93) {                        // kmov r/m(GPR), k
+        if(opcode == 0x93) {                        // kmov r32/r64, k (reg-only)
+            if(!is_reg) return 0;
             int gpr = kd;
             int ksrc = rm;
             if(ksrc > 7) return 0;
             a = kget(emu, ksrc, ksz);
-            if(is_reg) {
-                // 32-bit/16-bit/8-bit GPR destination zero-extends to 64 bits.
-                if(ksz == 8) emu->regs[gpr & 15].q[0] = a;
-                else         emu->regs[gpr & 15].q[0] = (uint32_t)a;
-            } else {
-                kmem_store((uintptr_t)GetECommon(emu, &addr, vex.rex, nextop & 0xC7, 0), ksz, a);
-            }
+            // 32-bit/16-bit/8-bit GPR destination zero-extends to 64 bits.
+            if(ksz == 8) emu->regs[gpr & 15].q[0] = a;
+            else         emu->regs[gpr & 15].q[0] = (uint32_t)a;
             return addr;
         }
         if(kd > 7) return 0;
@@ -181,13 +178,9 @@ static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
                        kget(emu, kd, ksz));
             return addr;
         }
-        if(opcode == 0x92) {                        // kmov k, r/m(GPR)
-            if(is_reg) {
-                a = emu->regs[rm & 15].q[0];
-            } else {
-                uintptr_t ea = (uintptr_t)GetECommon(emu, &addr, vex.rex, nextop & 0xC7, 0);
-                a = (ksz == 4) ? *(uint32_t*)ea : *(uint64_t*)ea;
-            }
+        if(opcode == 0x92) {                        // kmov k, r32/r64 (reg-only)
+            if(!is_reg) return 0;
+            a = emu->regs[rm & 15].q[0];
             kset(emu, kd, ksz, a);
             return addr;
         }

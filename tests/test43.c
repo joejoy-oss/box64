@@ -315,11 +315,78 @@ static void test_class4_pcmpstr_and_sse_flush(void)
            x0_out[0], x0_out[1], x0_out[2], x0_out[3]);
 }
 
+// Class 5: v8 regressions (gather ZMM cache invalidation, VCOMISS/SD flags+MXCSR, FS-prefix EVEX)
+static void test_class5_v8_fixes(void)
+{
+    // 5a. Dirty ZMM21 -> 256-bit RVV vpgatherdd -> EVEX read of ZMM21 (non-empty & empty mask)
+    uint32_t data[16] __attribute__((aligned(64)));
+    int32_t idx[8] __attribute__((aligned(64))) = {0, 2, 4, 6, 1, 3, 5, 7};
+    uint32_t init21[16] __attribute__((aligned(64)));
+    uint32_t out_full[16] __attribute__((aligned(64))), out_zero[16] __attribute__((aligned(64)));
+    for (int i = 0; i < 16; ++i) {
+        data[i] = 1000u + (uint32_t)i;
+        init21[i] = 0x5500u + (uint32_t)i;
+    }
+    __asm__ volatile(
+        "vmovdqu32 %2, %%zmm21\n\t"
+        "vmovdqu32 %3, %%ymm7\n\t"
+        "mov $0xFF, %%eax\n\tkmovw %%eax, %%k1\n\t"
+        "vpaddd %%zmm21, %%zmm21, %%zmm21\n\t" // dirty zmm21 in RVV cache
+        "vpgatherdd (%4,%%ymm7,4), %%ymm21%{%%k1%}\n\t"
+        "vpaddd %%zmm21, %%zmm21, %%zmm22\n\t" // must read fresh gathered ymm21 (hi256=0)
+        "vmovdqu32 %%zmm22, %0\n\t"
+        "vmovdqu32 %2, %%zmm21\n\t"
+        "xor %%eax, %%eax\n\tkmovw %%eax, %%k1\n\t"
+        "vpaddd %%zmm21, %%zmm21, %%zmm21\n\t" // dirty zmm21 in RVV cache
+        "vpgatherdd (%4,%%ymm7,4), %%ymm21%{%%k1%}\n\t" // empty mask still zeroes hi256
+        "vpaddd %%zmm21, %%zmm21, %%zmm22\n\t"
+        "vmovdqu32 %%zmm22, %1\n\t"
+        : "=m"(out_full), "=m"(out_zero)
+        : "m"(init21), "m"(idx), "r"(data)
+        : "eax", "k1", "zmm7", "zmm21", "zmm22", "memory");
+    printf("c5_gather_cache full=%u,%u,%u,%u hi=%u zero=%u,%u hi=%u\n",
+           out_full[0], out_full[1], out_full[2], out_full[3], out_full[8],
+           out_zero[0], out_zero[1], out_zero[8]);
+
+    // 5b. VCOMISS / VCOMISD (distinct regs, ordered & QNaN): check EFLAGS + MXCSR.IE
+    float f1 = 1.0f, f2 = 2.0f, fq = __builtin_nanf("");
+    double d1 = 1.0, d2 = 2.0, dq = __builtin_nan("");
+    uint32_t csr0 = 0x1f80, csr_ord = 0, csr_nan = 0, csr_dord = 0, csr_dnan = 0;
+    uint64_t fl_ord = 0, fl_nan = 0, fl_dord = 0, fl_dnan = 0;
+    __asm__ volatile(
+        "vldmxcsr %8\n\tvmovss %9, %%xmm0\n\tvmovss %10, %%xmm1\n\tvcomiss %%xmm1, %%xmm0\n\tpushfq\n\tpopq %0\n\tvstmxcsr %4\n\t"
+        "vldmxcsr %8\n\tvmovss %11, %%xmm0\n\tvmovss %9, %%xmm1\n\tvcomiss %%xmm1, %%xmm0\n\tpushfq\n\tpopq %1\n\tvstmxcsr %5\n\t"
+        "vldmxcsr %8\n\tvmovsd %12, %%xmm0\n\tvmovsd %13, %%xmm1\n\tvcomisd %%xmm1, %%xmm0\n\tpushfq\n\tpopq %2\n\tvstmxcsr %6\n\t"
+        "vldmxcsr %8\n\tvmovsd %14, %%xmm0\n\tvmovsd %12, %%xmm1\n\tvcomisd %%xmm1, %%xmm0\n\tpushfq\n\tpopq %3\n\tvstmxcsr %7\n\t"
+        "vldmxcsr %8\n\t"
+        : "=r"(fl_ord), "=r"(fl_nan), "=r"(fl_dord), "=r"(fl_dnan),
+          "=m"(csr_ord), "=m"(csr_nan), "=m"(csr_dord), "=m"(csr_dnan)
+        : "m"(csr0), "m"(f1), "m"(f2), "m"(fq), "m"(d1), "m"(d2), "m"(dq)
+        : "xmm0", "xmm1", "cc", "memory");
+    printf("c5_vcomi s_ord=%llx/%x s_nan=%llx/%x d_ord=%llx/%x d_nan=%llx/%x\n",
+           (unsigned long long)(fl_ord & 0x45), csr_ord & 0x3f,
+           (unsigned long long)(fl_nan & 0x45), csr_nan & 0x3f,
+           (unsigned long long)(fl_dord & 0x45), csr_dord & 0x3f,
+           (unsigned long long)(fl_dnan & 0x45), csr_dnan & 0x3f);
+
+    // 5c. FS-prefixed EVEX memory load (%fs:0 == self thread pointer)
+    uint64_t fs0_gpr = 0;
+    uint64_t fs0_zmm[8] __attribute__((aligned(64))) = {0};
+    __asm__ volatile(
+        "movq %%fs:0, %0\n\t"
+        "vpbroadcastq %%fs:0, %%zmm0\n\t"
+        "vmovdqu64 %%zmm0, %1\n\t"
+        : "=r"(fs0_gpr), "=m"(fs0_zmm)
+        : : "zmm0", "memory");
+    printf("c5_fs_evex match=%d\n", (fs0_gpr != 0 && fs0_zmm[0] == fs0_gpr && fs0_zmm[7] == fs0_gpr) ? 1 : 0);
+}
+
 int main(void)
 {
     test_class1_aliasing();
     test_class2_vex_zmm_hi();
     test_class3_partial_xsave();
     test_class4_pcmpstr_and_sse_flush();
+    test_class5_v8_fixes();
     return 0;
 }
