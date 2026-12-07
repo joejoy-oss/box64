@@ -214,6 +214,14 @@ static inline void evex_rv64_load_k0(dynarec_rv64_t* dyn, int ninst, int aaa)
     VMV_S_X(0, x5);
 }
 
+// Set a temporary RVV predicate from an x86 lane pattern.
+static inline void evex_rv64_mask_bits(dynarec_rv64_t* dyn, int ninst, uint64_t bits)
+{
+    MOV64x(x5, bits);
+    evex_rv64_set_vl(dyn, ninst, 1, VECTOR_SEW64);
+    VMV_S_X(0, x5);
+}
+
 // Apply optional AVX-512 {k}/{z} mask and VL upper-bit zeroing into cached ZMM `dst_reg`.
 // `vres` must NOT be `v4` when `vlen < 64` and `aaa != 0`.
 static void evex_rv64_commit_vl(dynarec_rv64_t* dyn, int ninst, int dst_reg, int vres,
@@ -408,11 +416,14 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
     uint8_t opcode = PK(0);
     uint8_t nextop = PK(1);
     int is_reg_peek = ((nextop >> 6) == 3);
-    // Masked memory ops need fault suppression -> interpreter fallback,
-    // except gather/scatter (66 0F38 90..93/A0..A3) which have a dedicated fast path below.
+    int packed_zero_load = vex.m == VEX_M_0F && opcode == 0x10 && vex.evex_z &&
+        ((vex.p == VEX_P_NONE && !vex.rex.w) || (vex.p == VEX_P_66 && vex.rex.w));
+    int scalar_move = vex.m == VEX_M_0F && (opcode == 0x10 || opcode == 0x11) &&
+        ((vex.p == VEX_P_F3 && !vex.rex.w) || (vex.p == VEX_P_F2 && vex.rex.w));
+    // Only memory forms with explicit masked access handling are translated.
     int is_gather_scatter = (vex.m == VEX_M_0F38 && vex.p == VEX_P_66 &&
                              ((opcode >= 0x90 && opcode <= 0x93) || (opcode >= 0xA0 && opcode <= 0xA3)));
-    if (vex.evex_aaa && !is_reg_peek && !is_gather_scatter)
+    if (vex.evex_aaa && !is_reg_peek && !is_gather_scatter && !packed_zero_load && !scalar_move)
         return 0;
 
     rex_t rex = vex.rex;
@@ -450,8 +461,23 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
                     evex_rv64_exit_to_interpreter(dyn, ip, ninst);
                     MARK;
                 }
-                evex_rv64_set_vl(dyn, ninst, vlen / 8, VECTOR_SEW64);
-                VLE64_V(3, x3, VECTOR_UNMASKED, 0);
+                if (packed_zero_load) {
+                    // A host may require natural alignment even for VMOVUPx.
+                    ANDI(x4, x3, esz - 1);
+                    BEQZ_MARK(x4);
+                    evex_rv64_exit_to_interpreter(dyn, ip, ninst);
+                    MARK;
+                    evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
+                    evex_rv64_set_vl(dyn, ninst, vlen / esz, evex_rv64_sew(esz));
+                    VMV_V_I(3, 0);
+                    // RVV masks memory accesses themselves. Write the guest
+                    // destination only after every active lane has loaded.
+                    if (esz == 4) VLE32_V(3, x3, VECTOR_MASKED, 0);
+                    else          VLE64_V(3, x3, VECTOR_MASKED, 0);
+                } else {
+                    evex_rv64_set_vl(dyn, ninst, vlen / 8, VECTOR_SEW64);
+                    VLE64_V(3, x3, VECTOR_UNMASKED, 0);
+                }
                 evex_rv64_commit_vl(dyn, ninst, reg, 3, vlen, esz, 0, 0, &pin);
             }
         } else {
@@ -471,6 +497,117 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
                 VSE64_V(vsrc, x3, VECTOR_UNMASKED, 0);
             }
         }
+        dyn->vector_eew = VECTOR_SEWNA;
+        return addr;
+    }
+
+    if (scalar_move) {
+        if (vex.evex_b || (!is_reg_peek && (vex.evex_v || (opcode == 0x11 && vex.evex_z))))
+            return 0;
+        int esz = vex.rex.w ? 8 : 4;
+        int sew = evex_rv64_sew(esz);
+        int store = opcode == 0x11;
+        INST_NAME(esz == 8 ? "EVEX VMOVSD" : "EVEX VMOVSS");
+        evex_zmm_cache_enter(dyn, ninst);
+        ++addr;
+        nextop = F8;
+        int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+        int rm = (nextop & 7) + (vex.rex.b << 3) + (vex.rex.x << 4);
+        int dst = is_reg_peek && store ? rm : reg;
+        if (is_reg_peek) {
+            int upper = evex_zmm_acquire(dyn, ninst, vex.evex_v, &pin, 1, 0);
+            int low = evex_zmm_acquire(dyn, ninst, store ? reg : rm, &pin, 1, 0);
+            int old = vex.evex_aaa && !vex.evex_z ? evex_zmm_acquire(dyn, ninst, dst, &pin, 1, 0) : 0;
+            evex_rv64_set_vl(dyn, ninst, 16 / esz, sew);
+            VMV_V_V(3, upper);
+            if (vex.evex_aaa) evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
+            evex_rv64_set_vl(dyn, ninst, 1, sew);
+            if (vex.evex_aaa) {
+                if (old) VMV_V_V(3, old);
+                else     VMV_V_I(3, 0);
+                VMERGE_VVM(3, 3, low);
+            } else {
+                VMV_V_V(3, low);
+            }
+        } else {
+            addr = evex_rv64_geted(dyn, addr, ninst, vex.rex, nextop, x3, esz);
+            ANDI(x4, x3, esz - 1);
+            BEQZ_MARK(x4);
+            evex_rv64_exit_to_interpreter(dyn, ip, ninst);
+            MARK;
+            if (store) {
+                // Acquire may use x5 but preserves the address in x3.
+                int src = evex_zmm_acquire(dyn, ninst, reg, &pin, 1, 0);
+                if (vex.evex_aaa) evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
+                evex_rv64_set_vl(dyn, ninst, 1, sew);
+                int vm = vex.evex_aaa ? VECTOR_MASKED : VECTOR_UNMASKED;
+                if (esz == 4) VSE32_V(src, x3, vm, 0);
+                else          VSE64_V(src, x3, vm, 0);
+                dyn->vector_eew = VECTOR_SEWNA;
+                return addr;
+            }
+            int old = vex.evex_aaa && !vex.evex_z ? evex_zmm_acquire(dyn, ninst, dst, &pin, 1, 0) : 0;
+            evex_rv64_set_vl(dyn, ninst, 16 / esz, sew);
+            VMV_V_I(3, 0);
+            if (vex.evex_aaa) evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
+            evex_rv64_set_vl(dyn, ninst, 1, sew);
+            if (old) VMV_V_V(3, old);
+            int vm = vex.evex_aaa ? VECTOR_MASKED : VECTOR_UNMASKED;
+            if (esz == 4) VLE32_V(3, x3, vm, 0);
+            else          VLE64_V(3, x3, vm, 0);
+        }
+        evex_rv64_commit_vl(dyn, ninst, dst, 3, 16, esz, 0, 0, &pin);
+        dyn->vector_eew = VECTOR_SEWNA;
+        return addr;
+    }
+
+    // Packed duplicate and interleave operate independently in each 128-bit lane.
+    int dup = vex.m == VEX_M_0F &&
+        (((opcode == 0x12 || opcode == 0x16) && vex.p == VEX_P_F3 && !vex.rex.w) ||
+         (opcode == 0x12 && vex.p == VEX_P_F2 && vex.rex.w));
+    int unpack = vex.m == VEX_M_0F && (opcode == 0x14 || opcode == 0x15) &&
+        ((vex.p == VEX_P_NONE && !vex.rex.w) || (vex.p == VEX_P_66 && vex.rex.w));
+    if (dup || unpack) {
+        if ((dup && (vex.evex_b || vex.evex_v)) || (is_reg_peek && vex.evex_b)) return 0;
+        int esz = vex.rex.w ? 8 : 4;
+        int lanes = vlen / esz;
+        int per_128 = 16 / esz;
+        int sew = evex_rv64_sew(esz);
+        INST_NAME(dup ? (esz == 8 ? "EVEX VMOVDDUP" : opcode == 0x12 ? "EVEX VMOVSLDUP" : "EVEX VMOVSHDUP") :
+                        (opcode == 0x14 ? "EVEX VUNPCKL" : "EVEX VUNPCKH"));
+        evex_zmm_cache_enter(dyn, ninst);
+        ++addr;
+        nextop = F8;
+        int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+        int vs2;
+        if (dup && esz == 8 && vlen == 16 && !is_reg_peek) {
+            addr = evex_rv64_geted(dyn, addr, ninst, vex.rex, nextop, x3, 8);
+            evex_rv64_set_vl(dyn, ninst, 1, VECTOR_SEW64);
+            VLE64_V(2, x3, VECTOR_UNMASKED, 0);
+            vs2 = 2;
+        } else {
+            addr = evex_rv64_get_src2(dyn, addr, ninst, vex, nextop, vlen, esz, unpack, 2, &pin, &vs2);
+        }
+        int vs1 = unpack ? evex_zmm_acquire(dyn, ninst, vex.evex_v, &pin, 1, 0) : 0;
+        if (unpack) evex_rv64_mask_bits(dyn, ninst, 0xaaaa);
+        evex_rv64_set_vl(dyn, ninst, lanes, sew);
+        VID_V(1, VECTOR_UNMASKED);
+        if (dup || per_128 == 2) {
+            VAND_VI(1, 1, -2, VECTOR_UNMASKED);
+            if (opcode == 0x16 || opcode == 0x15) VADD_VI(1, 1, 1, VECTOR_UNMASKED);
+        } else {
+            VAND_VI(5, 1, 2, VECTOR_UNMASKED);
+            VSRL_VI(5, 5, 1, VECTOR_UNMASKED);
+            VAND_VI(1, 1, -4, VECTOR_UNMASKED);
+            VOR_VV(1, 1, 5, VECTOR_UNMASKED);
+            if (opcode == 0x15) VADD_VI(1, 1, 2, VECTOR_UNMASKED);
+        }
+        VRGATHER_VV(3, vs2, 1, VECTOR_UNMASKED);
+        if (unpack) {
+            VRGATHER_VV(5, vs1, 1, VECTOR_UNMASKED);
+            VMERGE_VVM(3, 5, 3);
+        }
+        evex_rv64_commit_vl(dyn, ninst, reg, 3, vlen, esz, vex.evex_aaa, vex.evex_z, &pin);
         dyn->vector_eew = VECTOR_SEWNA;
         return addr;
     }
@@ -938,6 +1075,130 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             evex_rv64_check_fp_result(dyn, ip, ninst);
             evex_rv64_commit_vl(dyn, ninst, reg, 1, dst_bytes, 4, vex.evex_aaa, vex.evex_z, &pin);
         }
+        dyn->vector_eew = VECTOR_SEWNA;
+        return addr;
+    }
+
+    if (vex.m == VEX_M_0F38 && vex.p == VEX_P_66 && (opcode == 0x1A || opcode == 0x1B) &&
+        !is_reg_peek && !vex.evex_b && !vex.evex_v) {
+        int chunk = opcode == 0x1A ? 16 : 32;
+        if (vlen <= chunk) return 0;
+        INST_NAME("EVEX VBROADCAST subvector");
+        evex_zmm_cache_enter(dyn, ninst);
+        ++addr;
+        nextop = F8;
+        int dst = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+        addr = evex_rv64_geted(dyn, addr, ninst, vex.rex, nextop, x3, chunk);
+        evex_rv64_set_vl(dyn, ninst, chunk / 8, VECTOR_SEW64);
+        VLE64_V(2, x3, VECTOR_UNMASKED, 0);
+        evex_rv64_set_vl(dyn, ninst, vlen / 8, VECTOR_SEW64);
+        VID_V(1, VECTOR_UNMASKED);
+        VAND_VI(1, 1, chunk / 8 - 1, VECTOR_UNMASKED);
+        VRGATHER_VV(3, 2, 1, VECTOR_UNMASKED);
+        evex_rv64_commit_vl(dyn, ninst, dst, 3, vlen, vex.rex.w ? 8 : 4, 0, 0, &pin);
+        dyn->vector_eew = VECTOR_SEWNA;
+        return addr;
+    }
+
+    if (vex.m == VEX_M_0F3A && vex.p == VEX_P_66 && opcode >= 0x18 && opcode <= 0x1B && !vex.evex_b) {
+        int chunk = (opcode & 2) ? 32 : 16;
+        int extract = opcode & 1;
+        if (vlen <= chunk || (extract && vex.evex_v)) return 0;
+        INST_NAME(extract ? "EVEX VEXTRACTF subvector" : "EVEX VINSERTF subvector");
+        evex_zmm_cache_enter(dyn, ninst);
+        ++addr;
+        nextop = F8;
+        int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+        int rm = (nextop & 7) + (vex.rex.b << 3) + (vex.rex.x << 4);
+        if (!is_reg_peek)
+            addr = evex_rv64_geted_imm(dyn, addr, ninst, vex.rex, nextop, x3, chunk, 1);
+        int lane = F8 & (vlen / chunk - 1);
+        int offset = lane * (chunk / 8);
+        int esz = vex.rex.w ? 8 : 4;
+        if (extract) {
+            int src = evex_zmm_acquire(dyn, ninst, reg, &pin, 1, 0);
+            evex_rv64_set_vl(dyn, ninst, chunk / 8, VECTOR_SEW64);
+            VSLIDEDOWN_VI(3, src, offset, VECTOR_UNMASKED);
+            if (is_reg_peek)
+                evex_rv64_commit_vl(dyn, ninst, rm, 3, chunk, esz, vex.evex_aaa, vex.evex_z, &pin);
+            else
+                VSE64_V(3, x3, VECTOR_UNMASKED, 0);
+        } else {
+            int src1 = evex_zmm_acquire(dyn, ninst, vex.evex_v, &pin, 1, 0);
+            int src2 = is_reg_peek ? evex_zmm_acquire(dyn, ninst, rm, &pin, 1, 0) : 2;
+            if (!is_reg_peek) {
+                evex_rv64_set_vl(dyn, ninst, chunk / 8, VECTOR_SEW64);
+                VLE64_V(2, x3, VECTOR_UNMASKED, 0);
+            }
+            evex_rv64_set_vl(dyn, ninst, vlen / 8, VECTOR_SEW64);
+            VMV_V_V(3, src1);
+            evex_rv64_set_vl(dyn, ninst, offset + chunk / 8, VECTOR_SEW64);
+            VSLIDEUP_VI(3, src2, offset, VECTOR_UNMASKED);
+            evex_rv64_commit_vl(dyn, ninst, reg, 3, vlen, esz, vex.evex_aaa, vex.evex_z, &pin);
+        }
+        dyn->vector_eew = VECTOR_SEWNA;
+        return addr;
+    }
+
+    int perm_lane_var = vex.m == VEX_M_0F38 && vex.p == VEX_P_66 && opcode == (vex.rex.w ? 0x0D : 0x0C);
+    int perm_lane_imm = vex.m == VEX_M_0F3A && vex.p == VEX_P_66 && vex.rex.w && opcode == 0x05;
+    int shuffle_pd = vex.m == VEX_M_0F && vex.p == VEX_P_66 && vex.rex.w && opcode == 0xC6;
+    int perm_two_tables = vex.m == VEX_M_0F38 && vex.p == VEX_P_66 && opcode == 0x7F;
+    if (perm_lane_var || perm_lane_imm || shuffle_pd || perm_two_tables) {
+        if ((is_reg_peek && vex.evex_b) || (perm_lane_imm && vex.evex_v)) return 0;
+        int esz = vex.rex.w ? 8 : 4;
+        int lanes = vlen / esz;
+        int sew = evex_rv64_sew(esz);
+        int imm_bytes = perm_lane_imm || shuffle_pd;
+        INST_NAME(perm_two_tables ? "EVEX VPERMT2" : shuffle_pd ? "EVEX VSHUFPD" : "EVEX VPERMIL");
+        evex_zmm_cache_enter(dyn, ninst);
+        ++addr;
+        nextop = F8;
+        int dst = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+        int src2;
+        addr = evex_rv64_get_src2_imm(dyn, addr, ninst, vex, nextop, vlen, esz, 1, imm_bytes, 2, &pin, &src2);
+        int src1 = perm_lane_imm ? 0 : evex_zmm_acquire(dyn, ninst, vex.evex_v, &pin, 1, 0);
+        if (perm_two_tables) {
+            int table1 = evex_zmm_acquire(dyn, ninst, dst, &pin, 1, 0);
+            evex_rv64_set_vl(dyn, ninst, lanes, sew);
+            VAND_VI(1, src1, lanes - 1, VECTOR_UNMASKED);
+            ADDI(x5, xZR, lanes);
+            VAND_VX(5, src1, x5, VECTOR_UNMASKED);
+            VMSNE_VI(0, 5, 0, VECTOR_UNMASKED);
+            VRGATHER_VV(3, table1, 1, VECTOR_UNMASKED);
+            VRGATHER_VV(5, src2, 1, VECTOR_UNMASKED);
+            VMERGE_VVM(3, 3, 5);
+        } else if (perm_lane_var) {
+            int lane_mask = 16 / esz - 1;
+            evex_rv64_set_vl(dyn, ninst, lanes, sew);
+            VID_V(1, VECTOR_UNMASKED);
+            VAND_VI(1, 1, ~lane_mask, VECTOR_UNMASKED);
+            if (esz == 8) {
+                VSRL_VI(5, src2, 1, VECTOR_UNMASKED);
+                VAND_VI(5, 5, 1, VECTOR_UNMASKED);
+            } else {
+                VAND_VI(5, src2, 3, VECTOR_UNMASKED);
+            }
+            VOR_VV(1, 1, 5, VECTOR_UNMASKED);
+            VRGATHER_VV(3, src1, 1, VECTOR_UNMASKED);
+        } else {
+            uint8_t imm = F8;
+            uint64_t indices = 0;
+            for (int i = 0; i < lanes; ++i)
+                indices |= (uint64_t)((i & ~1) + ((imm >> i) & 1)) << (8 * i);
+            if (shuffle_pd) evex_rv64_mask_bits(dyn, ninst, 0xaa);
+            evex_rv64_set_vl(dyn, ninst, 1, VECTOR_SEW64);
+            MOV64x(x5, indices);
+            VMV_S_X(5, x5);
+            evex_rv64_set_vl(dyn, ninst, lanes, VECTOR_SEW64);
+            VZEXT_VF8(1, 5, VECTOR_UNMASKED);
+            VRGATHER_VV(3, src2, 1, VECTOR_UNMASKED);
+            if (shuffle_pd) {
+                VRGATHER_VV(5, src1, 1, VECTOR_UNMASKED);
+                VMERGE_VVM(3, 5, 3);
+            }
+        }
+        evex_rv64_commit_vl(dyn, ninst, dst, 3, vlen, esz, vex.evex_aaa, vex.evex_z, &pin);
         dyn->vector_eew = VECTOR_SEWNA;
         return addr;
     }
