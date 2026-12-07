@@ -335,16 +335,28 @@ static void evex_rv64_exit_to_interpreter(dynarec_rv64_t* dyn, uintptr_t ip, int
     CLEARIP();
 }
 
+// Compare the MXCSR controls in x3 and x4, excluding sticky status bits.
+static void evex_rv64_mxcsr_controls(dynarec_rv64_t* dyn, int ninst)
+{
+    if (BOX64ENV(dynarec_fastround)) {
+        LHU(x3, xEmu, offsetof(x64emu_t, mxcsr));
+        SRLI(x3, x3, 6);
+        ADDI(x4, xZR, 0x1f80 >> 6);
+    } else {
+        LW(x3, xEmu, offsetof(x64emu_t, mxcsr));
+        MOV32w(x4, 0xffc0);
+        AND(x3, x3, x4);
+        MOV32w(x4, 0x1f80);
+    }
+}
+
 static void evex_rv64_check_fp_inputs(dynarec_rv64_t* dyn, uintptr_t ip, int ninst,
                                      int esz, int vlen, int mask, int v1, int v2, int v3)
 {
     int64_t j64;
     MAYUSE(j64);
-    LW(x3, xEmu, offsetof(x64emu_t, mxcsr));
-    MOV32w(x4, 0xffc0);
-    AND(x3, x3, x4);
     // RVV uses the fast path for round-to-nearest with all exceptions masked.
-    MOV32w(x4, 0x1f80);
+    evex_rv64_mxcsr_controls(dyn, ninst);
     BNE_MARKi(x3, x4, 1);
 
     evex_rv64_set_vl(dyn, ninst, vlen / esz, evex_rv64_sew(esz));
@@ -357,13 +369,23 @@ static void evex_rv64_check_fp_inputs(dynarec_rv64_t* dyn, uintptr_t ip, int nin
         VFCLASS_V(6, v3, VECTOR_UNMASKED);
         VOR_VV(5, 5, 6, VECTOR_UNMASKED);
     }
-    MOV32w(x3, 0x324); // subnormal or NaN
-    VAND_VX(5, 5, x3, VECTOR_UNMASKED);
-    VMSNE_VI(6, 5, 0, VECTOR_UNMASKED);
-    if(mask)
-        VMAND_MM(6, 6, 0);
-    VFIRST_M(x3, 6, VECTOR_UNMASKED);
-    BLT_MARKi(x3, xZR, 2);
+    // NaN payloads and subnormal operands still need x86 handling. The
+    // reduction only asks whether any active lane has one of these classes.
+    if (BOX64ENV(dynarec_fastnan)) {
+        VMV_S_X(7, xZR);
+        VREDOR_VS(7, 5, 7, mask ? VECTOR_MASKED : VECTOR_UNMASKED);
+        VMV_X_S(x3, 7);
+        ANDI(x3, x3, 0x324);
+        BEQZ_MARKi(x3, 2);
+    } else {
+        MOV32w(x3, 0x324); // subnormal or NaN
+        VAND_VX(5, 5, x3, VECTOR_UNMASKED);
+        VMSNE_VI(6, 5, 0, VECTOR_UNMASKED);
+        if (mask)
+            VMAND_MM(6, 6, 0);
+        VFIRST_M(x3, 6, VECTOR_UNMASKED);
+        BLT_MARKi(x3, xZR, 2);
+    }
     MARKi(1);
     evex_rv64_exit_to_interpreter(dyn, ip, ninst);
     MARKi(2);
@@ -1015,10 +1037,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
 
         if (from_int && dst_esz == 4) {
             // VCVTDQ2PS: check default MXCSR (RN, masked)
-            LW(x3, xEmu, offsetof(x64emu_t, mxcsr));
-            MOV32w(x4, 0xffc0);
-            AND(x3, x3, x4);
-            MOV32w(x4, 0x1f80);
+            evex_rv64_mxcsr_controls(dyn, ninst);
             BEQ_MARK(x3, x4);
             evex_rv64_exit_to_interpreter(dyn, ip, ninst);
             MARK;
