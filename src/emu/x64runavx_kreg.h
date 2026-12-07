@@ -25,34 +25,6 @@
 #define _X64RUN_AVX_KREG_H
 
 
-// Element size in bytes for k<->k / k<->mem (90/91) and logic/test ops.
-// Note: kunpck (0x4B) uses its own (pp, W) mapping handled at the call site.
-static int ksz_kk(uint16_t p, int w)
-{
-    switch(p) {
-        case 0: return w ? 8 : 2;    // q / w
-        case 1: return w ? 4 : 1;    // d / b
-        default: return 0;
-    }
-}
-
-// Element size in bytes for k<->GPR forms (opcodes 92/93).
-static int ksz_kgpr(uint16_t p, int w)
-{
-    switch(p) {
-        case 0: return w ? 0 : 2;    // w only
-        case 1: return w ? 0 : 1;    // b only
-        case 3: return w ? 8 : 4;    // q / d (F2 prefix)
-        default: return 0;
-    }
-}
-
-// Width mask for a k register of element size `sz` bytes (k0..k7 are 64-bit slots).
-static inline uint64_t kwidth_mask(int sz)
-{
-    return (sz >= 8) ? ~0ULL : ((1ULL << (sz * 8)) - 1);
-}
-
 static inline uint64_t kget(x64emu_t* emu, int k, int sz)
 {
     return emu->kreg[k & 7] & kwidth_mask(sz);
