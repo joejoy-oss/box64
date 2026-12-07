@@ -411,14 +411,32 @@ static void evex_rv64_check_fp_result(dynarec_rv64_t* dyn, uintptr_t ip, int nin
 {
     int64_t j64;
     MAYUSE(j64);
-    FRFLAGS(x3);
+    int fast = BOX64ENV(dynarec_fastround);
+    if (fast) {
+        CSRRWI(x3, 0, 0x001); // Read and clear fflags together.
+    } else {
+        FRFLAGS(x3);
+    }
     BEQZ_MARKi(x3, 3);
-    FSFLAGSI(0);
+    if (!fast) FSFLAGSI(0);
     ANDI(x4, x3, 16);
     BEQZ_MARKi(x4, 4);
     // RVV's canonical NaN differs from the x86 indefinite result.
     evex_rv64_exit_to_interpreter(dyn, ip, ninst);
     MARKi(4);
+    if (fast) {
+        // Inexact alone is common in GEMM. PE is sticky, so repeated
+        // inexact results need no new write once the guest can see it.
+        ADDI(x4, xZR, 1 << FR_NX);
+        BNE_MARKi(x3, x4, 5);
+        LWU(x5, xEmu, offsetof(x64emu_t, mxcsr));
+        ANDI(x4, x5, 0x20);
+        BNEZ_MARKi(x4, 3);
+        ORI(x5, x5, 0x20);
+        SW(x5, xEmu, offsetof(x64emu_t, mxcsr));
+        B_MARK4_nocond;
+        MARKi(5);
+    }
     // NV, DZ, OF, UF, NX -> MXCSR IE, ZE, OE, UE, PE.
     SLLIW(x4, x3, 5);
     ANDI(x4, x4, 32);
