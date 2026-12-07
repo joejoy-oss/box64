@@ -293,9 +293,10 @@ uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int n
         return next ? next : rv64_interpret_vector(dyn, addr, ip, ninst, vex);
     }
 
-    uint8_t nextop_peek = PK(1);
     rex_t rex = vex.rex;
-    int vex_zmm_dst = (!vex.evex && !vex.rex.is32bits) ? rv64_vex_dest_xmm_reg(vex, opcode, nextop_peek) : -1;
+    int clear_zmm_hi = !vex.evex && !rex.is32bits && !box64_is32bits &&
+        BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1);
+    int vex_zmm_dst = clear_zmm_hi ? rv64_vex_dest_xmm_reg(vex, opcode, PK(1)) : -1;
 
     uintptr_t retaddr = 0;
     if ((vex.m == VEX_M_0F) && (vex.p == VEX_P_NONE)) {
@@ -380,8 +381,8 @@ uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int n
         DEFAULT;
     }
 
-    if (*ok != -1) {
-        if (!vex.evex && !vex.rex.is32bits && vex.m == VEX_M_0F && vex.p == VEX_P_NONE && opcode == 0x77) {
+    if (*ok != -1 && clear_zmm_hi) {
+        if (vex.m == VEX_M_0F && vex.p == VEX_P_NONE && opcode == 0x77) {
             // VZEROUPPER / VZEROALL: also zero zmm_hi[0..15]
             MOV64x(x7, offsetof(x64emu_t, zmm_hi));
             ADD(x7, xEmu, x7);
@@ -398,7 +399,7 @@ uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int n
             SD(xZR, x7, 8);
             SD(xZR, x7, 16);
             SD(xZR, x7, 24);
-            if (!vex.evex && !vex.rex.is32bits && vex.m == VEX_M_0F38 && vex.p == VEX_P_66 && opcode >= 0x90 && opcode <= 0x93) {
+            if (vex.m == VEX_M_0F38 && vex.p == VEX_P_66 && opcode >= 0x90 && opcode <= 0x93) {
                 // AVX2 gather also clears its vector mask operand (vvvv), so zero zmm_hi[vex.v].
                 MOV64x(x7, offsetof(x64emu_t, zmm_hi) + (size_t)vex.v * 32);
                 ADD(x7, xEmu, x7);

@@ -66,7 +66,8 @@ uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
     // buckets, so route them centrally before the per-pp AVX handlers.
     if(!vex.evex && is_kreg_opcode(vex.m, vex.p, PK(0)))
         return RunAVX_KReg(emu, vex, addr);
-    if(!vex.evex && !vex.rex.is32bits) {
+    if(!vex.evex && !vex.rex.is32bits && !box64_is32bits &&
+       BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) {
         vex_zmm_clear_dst = vex_dest_xmm_reg(vex, PK(0), PK(1));
         if(vex.m == VEX_M_0F38 && vex.p == VEX_P_66 && PK(0) >= 0x90 && PK(0) <= 0x93)
             vex_zmm_clear_dst2 = vex.v;

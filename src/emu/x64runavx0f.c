@@ -638,14 +638,16 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
             break;
 
 
-        case 0x77:
+        case 0x77: {
+            int clear_zmm_hi = !vex.rex.is32bits && (vex.evex ||
+                (!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)));
             if(!vex.l) {    // VZEROUPPER
                 if(vex.v!=0) {
                     EmitSignal(emu, X64_SIGILL, (void*)R_RIP, 0);
                 } else {
                     for(int i=0; i<((vex.rex.is32bits)?8:16); ++i) {
                         getYMM(emu, i)->u128 = 0;
-                        clearZMM_hi(emu, i);
+                        if(clear_zmm_hi) clearZMM_hi(emu, i);
                     }
                 }
             } else {    // VZEROALL
@@ -655,11 +657,12 @@ uintptr_t RunAVX_0F(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
                     for(int i=0; i<((vex.rex.is32bits)?8:16); ++i) {
                         getXMM(emu, i)->u128 = 0;
                         getYMM(emu, i)->u128 = 0;
-                        clearZMM_hi(emu, i);
+                        if(clear_zmm_hi) clearZMM_hi(emu, i);
                     }
                 }
             }
             break;
+        }
 
         case 0xAE:                      /* Grp Ed (SSE) */
             nextop = F8;
