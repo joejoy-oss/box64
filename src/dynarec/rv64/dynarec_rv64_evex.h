@@ -496,6 +496,10 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
     if (vex.evex_aaa && !is_reg_peek && !is_gather_scatter && !packed_zero_load && !scalar_move)
         return 0;
 
+    // Re-acquire per-instruction operands for forms that can fault on guest
+    // memory. No cached host registers are carried into a fault retry.
+    if (!is_reg_peek) evex_zmm_flush(dyn, ninst, 0);
+
     rex_t rex = vex.rex;
     (void)rex;
     int64_t j64;

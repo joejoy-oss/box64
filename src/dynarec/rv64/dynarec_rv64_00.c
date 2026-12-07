@@ -24,8 +24,8 @@
 #include "dynarec_rv64_functions.h"
 #include "../dynarec_helper.h"
 
-// These instructions do not change vector state or call a host helper
-// that uses vector registers. Guest loads and stores see published ZMMs.
+// These instructions neither fault on data memory nor use host vector state.
+// Discard mappings before a guest load/store can enter a signal handler.
 static int rv64_keeps_zmm_cache(uintptr_t addr, rex_t rex)
 {
     if (rex.is32bits || rex.isf0 || rex.is66 || rex.is67 || rex.rep || rex.seg)
@@ -39,11 +39,10 @@ static int rv64_keeps_zmm_cache(uintptr_t addr, rex_t rex)
         case 0x28 ... 0x2b: // SUB
         case 0x30 ... 0x33: // XOR
         case 0x38 ... 0x3b: // CMP
-        case 0x84: case 0x85: // TEST
-            return (PK(1) & 0xc0) == 0xc0;
         case 0x80: case 0x81: case 0x83: // Integer arithmetic with immediate
+        case 0x84: case 0x85: // TEST
+        case 0x88 ... 0x8b: // MOV between GPRs
             return (PK(1) & 0xc0) == 0xc0;
-        case 0x88 ... 0x8b: // MOV between GPRs or memory
         case 0x8d: // LEA
         case 0x90: // NOP or XCHG
         case 0xb0 ... 0xbf: // MOV immediate
@@ -54,7 +53,7 @@ static int rv64_keeps_zmm_cache(uintptr_t addr, rex_t rex)
         case 0x0f: {
             uint8_t op = PK(1);
             return (op >= 0x18 && op <= 0x1f) || // PREFETCH and NOP
-                (op >= 0x40 && op <= 0x4f) || // CMOV
+                (op >= 0x40 && op <= 0x4f && (PK(2) & 0xc0) == 0xc0) || // Register CMOV
                 (op >= 0x80 && op <= 0x8f);   // Near Jcc
         }
         default:
