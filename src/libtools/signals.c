@@ -644,7 +644,14 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
     #undef GO
     emu->eflags.x64 = old_eflags;
 
-    if(memcmp(sigcontext, &sigcontext_copy, sizeof(x64_ucontext_t))) {
+    int mxcsr_controls_changed = 0;
+#if defined(RV64) && defined(DYNAREC)
+    // Re-enter the dynarec at the guest RIP if a handler edits the controls
+    // assumed by a dominating EVEX guard. The pointed-to FP frame is separate.
+    if (db && avx512_sig)
+        mxcsr_controls_changed = ((((struct x64_fpstate*)xstate)->mxcsr ^ sigcontext_copy.xstate.mxcsr) & 0xffc0) != 0;
+#endif
+    if(mxcsr_controls_changed || memcmp(sigcontext, &sigcontext_copy, sizeof(x64_ucontext_t))) {
         fpu_xrstor_mask(emu, xstate, 0, xsave_mask);
         emu->df = d_none;
         #if defined(DYNAREC)

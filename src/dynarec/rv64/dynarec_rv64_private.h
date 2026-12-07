@@ -172,6 +172,7 @@ typedef struct instruction_rv64_s {
     rvv_config_t        rvv_hint, rvv_entry_config;
     uint8_t             simd_entry, simd_opaque;
     uint8_t             interpret_inline;
+    uint8_t             evex_mxcsr_checked; // outgoing guard is valid after a register-only FP instruction
     rvv_config_t        rvv_entry;
     rvv_config_t        rvv_exit;
     int16_t             rsp_entry;        // pending rsp offset at entry
