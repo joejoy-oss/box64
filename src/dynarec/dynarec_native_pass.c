@@ -217,6 +217,11 @@ uintptr_t native_pass(dynarec_native_t* dyn, uintptr_t addr, int alternate, int 
         #endif
         MESSAGE(LOG_DUMP, "New Instruction %s:%p, native:%p\n", is32bits?"x86":"x64",(void*)addr, (void*)dyn->block);
         #if defined(RV64) && STEP > 0
+        // A branch target can be reached with a different host register map.
+        if (dyn->evex_zmm_active &&
+            (dyn->insts[ninst].pred_sz != 1 || dyn->insts[ninst].pred[0] != ninst - 1 ||
+             dyn->insts[ninst].simd_entry))
+            evex_zmm_flush(dyn, ninst, 0);
         if (dyn->simd_used) simd_prepare_entry(dyn, ninst, 0);
         #endif
         NEW_INST;
@@ -341,7 +346,9 @@ uintptr_t native_pass(dynarec_native_t* dyn, uintptr_t addr, int alternate, int 
             prefix = x64_prefix_kind[pk];
         }
         #ifdef RV64
-        if (dyn->evex_zmm_active && (rex.isf0 || rex.is66 || rex.rep || rex.rex || pk != 0x62))
+        // These prefixes use separate dispatchers. The RV64 00 decoder
+        // handles other opcode boundaries after prefix decoding.
+        if (dyn->evex_zmm_active && (rex.isf0 || rex.is66))
             evex_zmm_flush(dyn, ninst, 0);
         #endif
         if(rex.isf0) {

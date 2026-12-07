@@ -420,7 +420,8 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
     // setup stack frame
     int avx512_sig = (!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1));
     uint64_t xsave_mask = avx512_sig ? 0xE7 : 0b111;
-    frame -= avx512_sig ? 2688 : (512+64+16*16);
+    enum { avx512_xstate_size = 2688 };
+    frame -= avx512_sig ? avx512_xstate_size : (512+64+16*16);
     frame &= ~63ULL;
     void* xstate = (void*)frame;
     frame -= sizeof(siginfo_t);
@@ -599,6 +600,14 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
     #endif
     // call the signal handler
     x64_ucontext_t sigcontext_copy = *sigcontext;
+#if defined(RV64) && defined(DYNAREC)
+    // The FP frame pointed to by ucontext is separate from its inline copy.
+    // A guest edit must invalidate the host's live EVEX registers and guards.
+    int track_avx512_frame = db && avx512_sig && cpuext.vector && cpuext.vlen >= 64;
+    unsigned char avx512_frame_before[avx512_xstate_size];
+    if (track_avx512_frame)
+        memcpy(avx512_frame_before, xstate, avx512_xstate_size);
+#endif
     // save old value from emu
     #define GO(A) uint64_t old_##A = R_##A
     GO(RAX);
@@ -644,14 +653,12 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
     #undef GO
     emu->eflags.x64 = old_eflags;
 
-    int mxcsr_controls_changed = 0;
+    int fp_frame_changed = 0;
 #if defined(RV64) && defined(DYNAREC)
-    // Re-enter the dynarec at the guest RIP if a handler edits the controls
-    // assumed by a dominating EVEX guard. The pointed-to FP frame is separate.
-    if (db && avx512_sig)
-        mxcsr_controls_changed = ((((struct x64_fpstate*)xstate)->mxcsr ^ sigcontext_copy.xstate.mxcsr) & 0xffc0) != 0;
+    if (track_avx512_frame)
+        fp_frame_changed = memcmp(avx512_frame_before, xstate, avx512_xstate_size) != 0;
 #endif
-    if(mxcsr_controls_changed || memcmp(sigcontext, &sigcontext_copy, sizeof(x64_ucontext_t))) {
+    if(fp_frame_changed || memcmp(sigcontext, &sigcontext_copy, sizeof(x64_ucontext_t))) {
         fpu_xrstor_mask(emu, xstate, 0, xsave_mask);
         emu->df = d_none;
         #if defined(DYNAREC)

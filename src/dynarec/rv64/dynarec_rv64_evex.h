@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // RV64 DynaRec RVV 1.0 (VLEN=512, LMUL=1) translator for EVEX (AVX-512F/BW/DQ/VL).
 // Features:
-//  - 12-slot cross-instruction ZMM register cache (v16..v27) with LRU eviction
-//    and automatic flush at non-EVEX instructions, branches, and block boundaries.
+//  - 12-slot ZMM register cache (v16..v27) with LRU eviction. Published
+//    values can stay cached across side-effect-free integer operations.
 //  - Cross-instruction VSETIVLI/VSETVLI elision via dyn->evex_vl_cfg.
 //  - Full 128/256/512-bit VL support with exact AVX-512 upper-bit zeroing.
 //  - Register-form masked {k}/{z} translation via RVV v0 + vmerge.vvm.
@@ -140,9 +140,23 @@ static void evex_rv64_raw_store_zmm(dynarec_rv64_t* dyn, int ninst, int n, int v
     }
 }
 
+// Publish the completed instruction for signal handlers and keep its mapping.
+static inline void evex_zmm_publish(dynarec_rv64_t* dyn, int ninst)
+{
+    for (int i = 0; i < 12; ++i) {
+        if (!dyn->evex_zmm_dirty[i]) continue;
+        evex_rv64_raw_store_zmm(dyn, ninst, dyn->evex_zmm_slot[i], 16 + i, 4);
+        dyn->evex_zmm_dirty[i] = 0;
+    }
+}
+
 // Initialize the 12-slot ZMM cache on entry to an EVEX run.
 static inline void evex_zmm_cache_enter(dynarec_rv64_t* dyn, int ninst)
 {
+#if STEP == 0
+    // Legacy SIMD dataflow must not preload into the EVEX vector slots.
+    dyn->insts[ninst].simd_opaque = 1;
+#endif
     if (!dyn->evex_zmm_active) {
         BARRIER(BARRIER_FLOAT);
         for (int i = 0; i < 12; ++i) {

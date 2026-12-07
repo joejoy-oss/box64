@@ -218,17 +218,6 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 DEFAULT;
             } else {
                 // Prefer RVV and otherwise interpret this instruction inline.
-                if (dyn->evex_zmm_active && ninst > 0 &&
-                    (dyn->insts[ninst].pred_sz > 1 ||
-                     (dyn->insts[ninst].pred_sz == 1 && dyn->insts[ninst].pred[0] != ninst - 1))) {
-                    for (int i = 0; i < 12; ++i) {
-                        dyn->evex_zmm_slot[i] = -1;
-                        dyn->evex_zmm_dirty[i] = 0;
-                        dyn->evex_zmm_age[i] = 0;
-                    }
-                    dyn->evex_zmm_active = 0;
-                    dyn->evex_vl_cfg = -1;
-                }
                 vex_t evex = {0};
                 uintptr_t evex_next = 0;
                 if (FillVEXFromEVEX(&evex, rex, PK(0), PK(1), PK(2))) {
@@ -239,12 +228,16 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 }
                 if (evex_next) {
                     addr = evex_next;
-                    if (dyn->evex_zmm_active &&
-                        (BOX64ENV(dynarec_test) ||
-                         ninst + 1 >= dyn->size ||
-                         dyn->insts[ninst + 1].pred_sz > 1 ||
-                         (dyn->insts[ninst + 1].pred_sz == 1 && dyn->insts[ninst + 1].pred[0] != ninst))) {
-                        evex_zmm_flush(dyn, ninst, 0);
+                    if (dyn->evex_zmm_active) {
+                        int invalidate = BOX64ENV(dynarec_test) || BOX64ENV(dynarec_trace) ||
+                            box64_is32bits || BOX64ENV(avx) != 2 || !(BOX64ENV(avx512) & 1);
+#if STEP > 0
+                        // The decode pass has not populated size or successors yet.
+                        invalidate |= ninst + 1 >= dyn->size ||
+                            dyn->insts[ninst + 1].pred_sz != 1 || dyn->insts[ninst + 1].pred[0] != ninst;
+#endif
+                        if (invalidate) evex_zmm_flush(dyn, ninst, 0);
+                        else evex_zmm_publish(dyn, ninst);
                     }
                 } else {
                     if (dyn->evex_zmm_active)

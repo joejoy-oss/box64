@@ -24,12 +24,50 @@
 #include "dynarec_rv64_functions.h"
 #include "../dynarec_helper.h"
 
+// These instructions do not change vector state or call a host helper
+// that uses vector registers. Guest loads and stores see published ZMMs.
+static int rv64_keeps_zmm_cache(uintptr_t addr, rex_t rex)
+{
+    if (rex.is32bits || rex.isf0 || rex.is66 || rex.is67 || rex.rep || rex.seg)
+        return 0;
+    switch (PK(0)) {
+        case 0x62: // EVEX
+            return !rex.rex;
+        case 0x00 ... 0x03: // ADD
+        case 0x08 ... 0x0b: // OR
+        case 0x20 ... 0x23: // AND
+        case 0x28 ... 0x2b: // SUB
+        case 0x30 ... 0x33: // XOR
+        case 0x38 ... 0x3b: // CMP
+        case 0x84: case 0x85: // TEST
+            return (PK(1) & 0xc0) == 0xc0;
+        case 0x80: case 0x81: case 0x83: // Integer arithmetic with immediate
+            return (PK(1) & 0xc0) == 0xc0;
+        case 0x88 ... 0x8b: // MOV between GPRs or memory
+        case 0x8d: // LEA
+        case 0x90: // NOP or XCHG
+        case 0xb0 ... 0xbf: // MOV immediate
+        case 0x70 ... 0x7f: // Short Jcc
+            return 1;
+        case 0xff: // Register INC and DEC
+            return (PK(1) & 0xf0) == 0xc0;
+        case 0x0f: {
+            uint8_t op = PK(1);
+            return (op >= 0x18 && op <= 0x1f) || // PREFETCH and NOP
+                (op >= 0x40 && op <= 0x4f) || // CMOV
+                (op >= 0x80 && op <= 0x8f);   // Near Jcc
+        }
+        default:
+            return 0;
+    }
+}
+
 uintptr_t dynarec64_00(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, rex_t rex, int* ok, int* need_epilog)
 {
     uint8_t opcode;
 
     opcode = PK(0);
-    if (opcode != 0x62 && dyn->evex_zmm_active)
+    if (dyn->evex_zmm_active && !rv64_keeps_zmm_cache(addr, rex))
         evex_zmm_flush(dyn, ninst, 0);
     switch (opcode) {
         case 0x00 ... 0x3f: addr = dynarec64_00_0(dyn, addr, ip, ninst, rex, ok, need_epilog); break;
