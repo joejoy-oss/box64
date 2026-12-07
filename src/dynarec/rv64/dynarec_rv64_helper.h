@@ -1728,6 +1728,7 @@
 #define dynarec64_F20F_vector STEPNAME(dynarec64_F20F_vector)
 #define dynarec64_F30F_vector STEPNAME(dynarec64_F30F_vector)
 
+#define rv64_interpret_vector       STEPNAME(rv64_interpret_vector)
 #define dynarec64_AVX                STEPNAME(dynarec64_AVX)
 #define dynarec64_AVX_0F             STEPNAME(dynarec64_AVX_0F)
 #define dynarec64_AVX_66_0F          STEPNAME(dynarec64_AVX_66_0F)
@@ -2001,6 +2002,7 @@ void jump_to_next(dynarec_rv64_t* dyn, uintptr_t ip, int reg, int ninst, int is3
 void ret_to_next(dynarec_rv64_t* dyn, uintptr_t ip, int ninst, rex_t rex);
 void checkCRC(dynarec_rv64_t* dyn, int ninst);
 void iret_to_next(dynarec_rv64_t* dyn, uintptr_t ip, int ninst, int is32bits, int is64bits);
+uintptr_t rv64_interpret_vector(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, vex_t vex);
 void call_c(dynarec_rv64_t* dyn, int ninst, rv64_consts_t fnc, int reg, int ret, int saveflags, int savereg, int arg1, int arg2, int arg3, int arg4, int arg5, int arg6);
 void call_n(dynarec_rv64_t* dyn, int ninst, void* fnc, int w);
 void grab_segdata(dynarec_rv64_t* dyn, uintptr_t addr, int ninst, int reg, int segment);

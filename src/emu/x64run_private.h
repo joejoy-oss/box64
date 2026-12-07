@@ -134,6 +134,31 @@ static inline int FillVEXFromEVEX(vex_t* vex, rex_t rex, uint8_t p0, uint8_t p1,
     return 1;
 }
 
+// Returns non-zero if (map, pp, opcode) belongs to the opmask instruction family.
+static inline int is_kreg_opcode(uint16_t map, uint16_t pp, uint8_t opcode)
+{
+    if(map == VEX_M_0F) {
+        if(pp != VEX_P_NONE && pp != VEX_P_66 && pp != VEX_P_F2)
+            return 0;
+        switch(opcode) {
+            case 0x90: case 0x91: case 0x92: case 0x93:
+            case 0x41: case 0x42: case 0x44: case 0x45: case 0x46: case 0x47:
+            case 0x4A: case 0x4B: case 0x98: case 0x99:
+                return 1;
+        }
+        return 0;
+    }
+    if(map == VEX_M_0F3A) {
+        // kshift{l,r}{w,b,d,q}: 30/31 (right), 32/33 (left), pp 66/F3.
+        if(pp != VEX_P_66 && pp != VEX_P_F3)
+            return 0;
+        if(opcode >= 0x30 && opcode <= 0x33)
+            return 1;
+        return 0;
+    }
+    return 0;
+}
+
 // the op code definition can be found here: http://ref.x86asm.net/geek32.html
 
 reg64_t* GetECommon(x64emu_t* emu, uintptr_t* addr, rex_t rex, uint8_t m, uint8_t delta);

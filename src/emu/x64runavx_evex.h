@@ -702,6 +702,24 @@ static inline int evex_load_src2_nofs(x64emu_t* emu, vex_t vex, uintptr_t* addr_
     return evex_load_src2_full(emu, vex, addr_p, nextop, vlen, esz, allow_bcast, 0, 0, 0, out);
 }
 
+// A fault belongs to the real instruction, not to the speculative test step.
+#ifdef TEST_INTERPRETER
+static inline int evex_shadow_accessible(uintptr_t ea, size_t bytes, unsigned protection)
+{
+    if(g_evex_active_test &&
+       (!(getProtection_fast(ea) & protection) ||
+        !(getProtection_fast(ea + bytes - 1) & protection))) {
+        g_evex_active_test->clean = 0;
+        g_evex_active_test->memsize = 0;
+        g_evex_shadow_nwrites = 0;
+        return 0;
+    }
+    return 1;
+}
+#else
+#define evex_shadow_accessible(ea, bytes, protection) 1
+#endif
+
 // Full-vector EVEX move (128/256/512-bit) with fault-suppressed masked load/store
 // and optional natural-alignment #GP check (vmovaps/apd/dqa32/dqa64).
 static uintptr_t evex_do_mov(x64emu_t* emu, vex_t vex, uintptr_t addr, int store, int esz, int aligned)
@@ -741,10 +759,13 @@ static uintptr_t evex_do_mov(x64emu_t* emu, vex_t vex, uintptr_t addr, int store
             }
             if(vex.evex_aaa) {
                 for(int e = 0; e < nelem; ++e) {
-                    if((active >> e) & 1)
+                    if((active >> e) & 1) {
+                        if(!evex_shadow_accessible(ea + e * esz, esz, PROT_READ)) return addr;
                         memcpy((uint8_t*)buf + e * esz, (const uint8_t*)ea + e * esz, esz);
+                    }
                 }
             } else {
+                if(!evex_shadow_accessible(ea, vlen, PROT_READ)) return addr;
                 memcpy(buf, (const void*)ea, vlen);
             }
         }
@@ -1330,6 +1351,7 @@ static uintptr_t evex_do_gather_scatter(x64emu_t* emu, vex_t vex, uintptr_t addr
             ? ((uintptr_t)(uint32_t)(base + offset * scale) + vex.rex.offset)
             : (base + offset * scale + vex.rex.offset);
         uint8_t* element = (uint8_t*)data + lane * val_sz;
+        if(!evex_shadow_accessible(ea, val_sz, is_scatter ? PROT_WRITE : PROT_READ)) return addr;
         if(is_scatter) {
             evex_shadow_store_elem(ea, element, val_sz);
         } else {

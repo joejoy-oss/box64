@@ -4,6 +4,7 @@
 
 typedef struct x64emu_s x64emu_t;
 
+enum { RUN_SINGLE_INSTRUCTION = 3 };
 int Run(x64emu_t *emu, int step);
 void EmuRun(x64emu_t* emu, int use_dynarec, int no_alt);
 #ifndef BOX64EC

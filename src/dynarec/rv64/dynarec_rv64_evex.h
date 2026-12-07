@@ -322,6 +322,7 @@ static void evex_rv64_exit_to_interpreter(dynarec_rv64_t* dyn, uintptr_t ip, int
     LW(x3, xEmu, offsetof(x64emu_t, error));
     ORI(x3, x3, ERR_INTERPRET_NEXT);
     SW(x3, xEmu, offsetof(x64emu_t, error));
+    SKIPTEST(x3);
     jump_to_epilog(dyn, ip, 0, ninst);
     CLEARIP();
 }

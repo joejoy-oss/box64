@@ -282,7 +282,11 @@ uintptr_t native_pass(dynarec_native_t* dyn, uintptr_t addr, int alternate, int 
             UP32_READALL();
             #endif
             fpu_reflectcache(dyn, ninst, x1, x2, x3);
+            #ifdef RV64
+            GO_TRACE(x64test_step, !dyn->insts[ninst].interpret_inline, x5);
+            #else
             GO_TRACE(x64test_step, 1, x5);
+            #endif
             fpu_unreflectcache(dyn, ninst, x1, x2, x3);
             fpu_unwind_restore(dyn, ninst, &save);
             MESSAGE(LOG_DUMP, "----------\n");

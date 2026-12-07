@@ -640,6 +640,57 @@ void iret_to_next(dynarec_rv64_t* dyn, uintptr_t ip, int ninst, int is32bits, in
     jump_to_epilog(dyn, 0, xRIP, ninst);
 }
 
+// Decode only the length. The interpreter checks the encoding and delivers
+// faults. Resume native code only at the fall-through RIP from this decode.
+uintptr_t rv64_interpret_vector(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, vex_t vex)
+{
+    uint8_t opcode = F8;
+    uint8_t modrm = F8;
+    uintptr_t next = fakeed(dyn, addr, ninst, modrm);
+    if (vex.m == VEX_M_0F3A || (vex.evex && vex.m == VEX_M_0F &&
+        ((opcode >= 0x70 && opcode <= 0x73) || opcode == 0xC2 || (opcode >= 0xC4 && opcode <= 0xC6))))
+        ++next;
+
+    int64_t j64;
+    MAYUSE(j64);
+    rex_t rex = vex.rex;
+    MAYUSE(rex);
+    INST_NAME(vex.evex ? "EVEX interpreter call" : "K interpreter call");
+#if STEP == 0
+    dyn->insts[ninst].interpret_inline = 1;
+    if (BOX64ENV(dynarec_missing))
+        dynarec_log(LOG_NONE, "  RV64 interpreter call @%p %s map=%u pp=%u opcode=%02X modrm=%02X\n",
+            (void*)ip, vex.evex ? "EVEX" : "VEX", vex.m, vex.p, opcode, modrm);
+#endif
+    READFLAGS(X_ALL);
+#if STEP > 0
+    GRABFLAGS(X_ALL);
+#endif
+    if (vex.m == VEX_M_0F && (vex.evex ? (opcode == 0x2E || opcode == 0x2F) : (opcode == 0x98 || opcode == 0x99))) {
+        SETFLAGS(X_ALL, SF_SET_NODF, NAT_FLAGS_NOFUSION);
+    }
+    SMEND();
+    fpu_purgecache(dyn, ninst, 0, x1, x2, x3);
+    GETIP(ip, x7);
+    STORE_XEMU_CALL(x1);
+    ADDI(x1, xZR, RUN_SINGLE_INSTRUCTION);
+    CALL(const_run, -1, x1, 0);
+    LOAD_XEMU_REM(x1);
+
+    GETRETADDR(next, x1, x7);
+    BNE_MARK(xRIP, x1);
+    LW(x2, xEmu, offsetof(x64emu_t, quit));
+    ANDI(x3, xFlags, 1 << F_TF);
+    OR(x2, x2, x3);
+    BEQZ_MARK2(x2);
+    MARK;
+    NOTEST(x3);
+    jump_to_epilog(dyn, 0, xRIP, ninst);
+    MARK2;
+    CLEARIP();
+    return next;
+}
+
 void call_c(dynarec_rv64_t* dyn, int ninst, rv64_consts_t fnc, int reg, int ret, int saveflags, int savereg, int arg1, int arg2, int arg3, int arg4, int arg5, int arg6)
 {
 #if STEP == 0

@@ -114,6 +114,7 @@ uintptr_t getConst(rv64_consts_t which)
         case const_aam16: return (uintptr_t)aam16;
         case const_aad16: return (uintptr_t)aad16;
         case const_native_br: return (uintptr_t)native_br;
+        case const_run: return (uintptr_t)Run;
         case const_native_ud: return (uintptr_t)native_ud;
         case const_native_priv: return (uintptr_t)native_priv;
         case const_native_int3: return (uintptr_t)native_int3;

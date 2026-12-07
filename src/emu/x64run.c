@@ -11,6 +11,7 @@
 #include "os.h"
 #include "debug.h"
 #include "box64stack.h"
+#include "box64cpu.h"
 #include "box64cpu_util.h"
 #include "x64emu.h"
 #include "x64emu_private.h"
@@ -2509,6 +2510,10 @@ x64emurun:
             goto fini;
         }
         R_RIP = addr;
+#ifndef TEST_INTERPRETER
+        if(step == RUN_SINGLE_INSTRUCTION)
+            break;
+#endif
     }
 
 

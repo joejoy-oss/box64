@@ -225,10 +225,18 @@ void x64test_check(x64emu_t* ref, uintptr_t ip)
 }
 #undef BANNER
 
-void x64test_step(x64emu_t* ref, uintptr_t ip)
+void x64test_step(x64emu_t* ref, uintptr_t ip, int step)
 {
     x64test_t* test = &ref->test;
     if(!test->test) {
+        test->clean = 0;
+        return;
+    }
+    if(!step) {
+        // Check the previous instruction, then let the actual interpreter
+        // call execute this one, including any real fault or side effect.
+        if(test->clean && test->emu)
+            x64test_check(ref, ip);
         test->clean = 0;
         return;
     }

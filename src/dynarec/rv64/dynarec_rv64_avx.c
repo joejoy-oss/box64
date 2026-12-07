@@ -102,6 +102,9 @@ uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int n
     (void)need_epilog;
 
     uint8_t opcode = PK(0);
+    if (!vex.rex.is32bits && is_kreg_opcode(vex.m, vex.p, opcode))
+        return rv64_interpret_vector(dyn, addr, ip, ninst, vex);
+
     uint8_t nextop_peek = PK(1);
     rex_t rex = vex.rex;
     int vex_zmm_dst = (!vex.evex && !vex.rex.is32bits) ? rv64_vex_dest_xmm_reg(vex, opcode, nextop_peek) : -1;

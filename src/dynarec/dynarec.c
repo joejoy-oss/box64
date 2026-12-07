@@ -273,7 +273,9 @@ void EmuRun(x64emu_t* emu, int use_dynarec, int no_alt)
                 is32bits = newis32bits;
                 running32bits = 1;
             }
-            if(emu->error & ERR_INTERPRET_NEXT) {
+            // Unlike a missing block, this exit requests exactly one instruction.
+            int interpret_next = emu->error & ERR_INTERPRET_NEXT;
+            if(interpret_next) {
                 emu->error &= ~ERR_INTERPRET_NEXT;
                 skip = 1;
             }
@@ -296,7 +298,7 @@ void EmuRun(x64emu_t* emu, int use_dynarec, int no_alt)
                 skip = 0;
                 if (BOX64ENV(dynarec_test))
                     emu->test.clean = 0;
-                Run(emu, 1);
+                Run(emu, interpret_next ? RUN_SINGLE_INSTRUCTION : 1);
             } else {
                 dynarec_log(LOG_DEBUG, "%04d|Running DynaRec Block @%p (%p) of %d x64 insts (hash=0x%x) emu=%p\n", GetTID(), (void*)R_RIP, block->block, block->isize, block->hash, emu);
                 if(!BOX64ENV(dynarec_df)) {

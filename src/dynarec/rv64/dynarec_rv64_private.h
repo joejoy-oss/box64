@@ -171,6 +171,7 @@ typedef struct instruction_rv64_s {
     uint64_t            simd_kill;  // incoming regions overwritten before their first read
     rvv_config_t        rvv_hint, rvv_entry_config;
     uint8_t             simd_entry, simd_opaque;
+    uint8_t             interpret_inline;
     rvv_config_t        rvv_entry;
     rvv_config_t        rvv_exit;
     int16_t             rsp_entry;        // pending rsp offset at entry

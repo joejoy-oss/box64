@@ -217,8 +217,7 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 // BOUND here
                 DEFAULT;
             } else {
-                // EVEX prefix: try native RVV 1.0 (VLEN=512) translation first,
-                // otherwise flush ZMM cache and fall back cleanly to the C interpreter.
+                // Prefer RVV and otherwise interpret this instruction inline.
                 if (dyn->evex_zmm_active && ninst > 0 &&
                     (dyn->insts[ninst].pred_sz > 1 ||
                      (dyn->insts[ninst].pred_sz == 1 && dyn->insts[ninst].pred[0] != ninst - 1))) {
@@ -232,9 +231,11 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 }
                 vex_t evex = {0};
                 uintptr_t evex_next = 0;
-                if (cpuext.vector && cpuext.vlen >= 64 &&
-                    FillVEXFromEVEX(&evex, rex, PK(0), PK(1), PK(2))) {
-                    evex_next = dynarec64_EVEX(dyn, addr + 3, ip, ninst, evex, ok, need_epilog);
+                if (FillVEXFromEVEX(&evex, rex, PK(0), PK(1), PK(2))) {
+                    if (cpuext.vector && cpuext.vlen >= 64)
+                        evex_next = dynarec64_EVEX(dyn, addr + 3, ip, ninst, evex, ok, need_epilog);
+                    if (!evex_next && !(evex.m == VEX_M_0F && PK(3) == 0x77))
+                        evex_next = rv64_interpret_vector(dyn, addr + 3, ip, ninst, evex);
                 }
                 if (evex_next) {
                     addr = evex_next;
