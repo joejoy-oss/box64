@@ -469,6 +469,27 @@ static void evex_rv64_fix_ps2dq(dynarec_rv64_t* dyn, int ninst, int dst, int mas
     MARK;
 }
 
+// Compare binary64 encodings so NaNs of either sign count as out of range.
+// MXCSR is at its default: nearest-even for CVTPD2DQ, toward zero for CVTTPD2DQ.
+static void evex_rv64_fix_pd2dq(dynarec_rv64_t* dyn, int ninst, int src, int dst,
+                                int lanes, int trunc, int mask)
+{
+    evex_rv64_set_vl(dyn, ninst, lanes, VECTOR_SEW64);
+    // Last valid positive double: below 2147483648 or 2147483647.5, respectively.
+    MOV64x(x4, trunc ? 0x41dfffffffffffffULL : 0x41dfffffffdfffffULL);
+    VMSGT_VX(5, src, x4, VECTOR_UNMASKED);
+    // Last valid negative double: above -2147483649, or exactly -2147483648.5.
+    MOV64x(x4, trunc ? 0xc1e00000001fffffULL : 0xc1e0000000100000ULL);
+    VMSGTU_VX(6, src, x4, VECTOR_UNMASKED);
+    VMOR_MM(5, 5, 6);
+    if (mask) VMAND_MM(0, 0, 5);
+    else      VMAND_MM(0, 5, 5);
+
+    evex_rv64_set_vl(dyn, ninst, lanes, VECTOR_SEW32);
+    MOV32w(x4, 0x80000000);
+    VMERGE_VXM(dst, dst, x4);
+}
+
 // Translate hot 128/256/512-bit EVEX opcodes to native RVV 1.0 (VLEN=512, LMUL=1).
 static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ninst,
                                 vex_t vex, int* ok, int* need_epilog)
@@ -1146,6 +1167,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
                 VFNCVT_F_F_W(1, 2, vm);
             }
             if (strict_fp) evex_rv64_check_fp_result(dyn, ip, ninst);
+            else if (to_int) evex_rv64_fix_pd2dq(dyn, ninst, 2, 1, lanes, trunc, vex.evex_aaa);
             evex_rv64_commit_vl(dyn, ninst, reg, 1, dst_bytes, 4, vex.evex_aaa, vex.evex_z, &pin);
         }
         dyn->vector_eew = VECTOR_SEWNA;
