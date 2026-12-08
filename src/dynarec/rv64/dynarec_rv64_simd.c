@@ -1044,6 +1044,11 @@ void simd_forget_reg(dynarec_rv64_t* dyn, int ninst, int s1, int a)
 // borrows the shared extcache slots for v8-v15 in an EVEX run.
 int simd_acquire_zmm(dynarec_rv64_t* dyn, int ninst, int a, uint32_t* pins, int read, int write)
 {
+#if STEP == 0
+    dyn->simd_used = 1;
+    if (read) dyn->insts[ninst].zmm_read |= 1u << a;
+    if (write) dyn->insts[ninst].zmm_defs |= 1u << a;
+#endif
     int reg;
     if (a < 16) {
         reg = simd_allocate(dyn, ninst, x7, a);
@@ -1051,8 +1056,9 @@ int simd_acquire_zmm(dynarec_rv64_t* dyn, int ninst, int a, uint32_t* pins, int 
         reg = dyn->e.ssecache[a].reg;
     } else {
         int slot = -1;
-        for (int i = EMM0; i < EMM0 + 8; ++i) {
-            if (!dyn->e.extcache[i].v) { slot = i; break; }
+        for (int i = 0; i < 8; ++i) {
+            int idx = EMM0 + ((a + i) & 7);
+            if (!dyn->e.extcache[idx].v) { slot = idx; break; }
         }
         if (slot < 0) {
             for (int i = 0; i < 8; ++i) {
@@ -1088,8 +1094,10 @@ void simd_finish_zmms(dynarec_rv64_t* dyn, int ninst)
 #if STEP > 0
     if (ninst + 1 < dyn->size && !BOX64ENV(dynarec_test) && !BOX64ENV(dynarec_trace)) {
         const instruction_rv64_t* next = &dyn->insts[ninst + 1];
-        if (next->zmm_live_in && !next->simd_entry && !(next->x64.barrier & BARRIER_FLOAT) &&
-            next->pred_sz == 1 && next->pred[0] == ninst) return;
+        int target = next->x64.jmp_insts;
+        int supported_edge = !next->x64.jmp || (target >= 0 && dyn->insts[target].zmm_entry);
+        if (next->zmm_entry || (supported_edge && next->zmm_live_in && !next->simd_entry && !(next->x64.barrier & BARRIER_FLOAT) &&
+            next->pred_sz == 1 && next->pred[0] == ninst)) return;
     }
 #endif
     for (int a = 0; a < 32; ++a)
@@ -1228,6 +1236,48 @@ void simd_discard_zmm_upper(dynarec_rv64_t* dyn, int a)
     simd_discard(dyn, a, SIMD_HI256);
 }
 
+// Canonical slots make the same architectural value addressable from every
+// predecessor. Only displaced or unwanted dirty values need backing storage.
+static void simd_align_zmms(dynarec_rv64_t* dyn, int ninst, int s1, uint32_t keep, uint32_t carry, int first, int emit)
+{
+    for (int a = first; a < 32; ++a) {
+        sse_cache_t* slot = &dyn->e.ssecache[a];
+        if (slot->v == -1 || !slot->vector) continue;
+        if (a < 16 && !(dyn->e.simd[a].valid & SIMD_HI256)) continue;
+        if ((keep & (1u << a)) && (a < 16 || slot->reg == 8 + (a & 7))) continue;
+        if (emit) simd_forget_reg(dyn, ninst, s1, a);
+        else {
+            extcache_free_reg(dyn, slot->reg);
+            slot->v = -1;
+            dyn->e.simd[a] = (simd_cache_t){0};
+        }
+    }
+    for (uint32_t mask = keep; mask; mask &= mask - 1) {
+        int a = __builtin_ctz(mask);
+        int idx = a < 16 ? XMM0 + a : EMM0 + (a & 7);
+        if (emit && a < 16) simd_allocate(dyn, ninst, s1, a);
+        if (emit) simd_snapshot(dyn, a);
+        if (dyn->e.ssecache[a].v == -1 || !emit) {
+            if (emit) {
+                assert(!dyn->e.extcache[idx].v);
+                dyn->e.news |= 1u << idx;
+            }
+            dyn->e.fpuused[idx] = 1;
+            dyn->e.extcache[idx].t = EXT_CACHE_SIMD;
+            dyn->e.extcache[idx].n = a;
+            dyn->e.ssecache[a].v = 0;
+            dyn->e.ssecache[a].reg = EXTREG(idx);
+            dyn->e.ssecache[a].vector = 1;
+        }
+        int dirty = (carry & (1u << a)) != 0;
+        if (emit) {
+            simd_materialize(dyn, ninst, s1, a, SIMD_ZMM);
+            if (!dirty) simd_flush(dyn, ninst, s1, a, SIMD_ZMM, 1);
+        }
+        dyn->e.simd[a] = (simd_cache_t){.valid = SIMD_ZMM, .dirty = dirty ? SIMD_ZMM : 0};
+    }
+}
+
 void simd_prepare_entry(dynarec_rv64_t* dyn, int entry, int emit)
 {
     int ninst = emit && entry ? entry - 1 : entry;
@@ -1283,6 +1333,7 @@ void simd_prepare_entry(dynarec_rv64_t* dyn, int entry, int emit)
             simd_check(dyn, a);
         }
     }
+    if (inst->zmm_entry) simd_align_zmms(dyn, ninst, s1, inst->zmm_entry, inst->zmm_carry, 0, emit);
     dyn->e.fpu_scratch = fpu_scratch;
     dyn->e.vpu_scratch = vector_scratch;
     if (emit && inst->rvv_entry_config.vl)
@@ -1293,7 +1344,10 @@ void simd_prepare_entry(dynarec_rv64_t* dyn, int entry, int emit)
 
 void simd_transform(dynarec_rv64_t* dyn, int ninst, int s1, const extcache_t* target)
 {
-    simd_forget_high_zmms(dyn, ninst, s1);
+    int target_inst = dyn->insts[ninst].x64.jmp_insts;
+    uint32_t high = dyn->insts[target_inst].zmm_entry & 0xffff0000u;
+    if (high) simd_align_zmms(dyn, ninst, s1, high, dyn->insts[target_inst].zmm_carry, 16, 1);
+    else simd_forget_high_zmms(dyn, ninst, s1);
     for (int a = 0; a < 16; ++a) {
         const sse_cache_t* dst = &target->ssecache[a];
         const simd_cache_t* want = &target->simd[a];

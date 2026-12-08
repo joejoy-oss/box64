@@ -75,7 +75,7 @@ typedef struct arch_zmm_s
     uint8_t zero[32];
 } arch_zmm_t;
 
-enum { ARCH_MAX_SEQ = 511 };
+enum { ARCH_MAX_SEQ = 255 };
 
 typedef struct arch_arch_s
 {
@@ -83,7 +83,8 @@ typedef struct arch_arch_s
     SUPER()
     #undef GO
     uint16_t unaligned:1;
-    uint16_t seq:9;      // how many instruction on the same values
+    uint16_t retry_load:1;
+    uint16_t seq:8;      // how many instruction on the same values
     int16_t rsp;        // pending rsp offset at the end of this instruction
     uint16_t up32;      // GPRs with pending 32-bit zero-up at the end of this instruction
 } arch_arch_t;
@@ -93,13 +94,20 @@ typedef struct arch_build_s
     #define GO(A) uint8_t A:1;
     SUPER()
     #undef GO
-    uint8_t unaligned;
+    uint8_t unaligned, retry_load;
     int16_t rsp;
     uint16_t up32;
 #define GO(A) arch_##A##_t A##_;
     SUPER()
     #undef GO
 } arch_build_t;
+
+// adjust_arch takes vector state from the preceding record. At a ZMM join
+// the interrupted instruction's reconciled input also covers jump arrivals.
+static int zmm_join_follows(const dynarec_rv64_t* dyn, int i)
+{
+    return i + 1 < dyn->size && dyn->insts[i + 1].zmm_entry;
+}
 
 static int arch_build(dynarec_rv64_t* dyn, int ninst, arch_build_t* arch)
 {
@@ -111,9 +119,16 @@ static int arch_build(dynarec_rv64_t* dyn, int ninst, arch_build_t* arch)
     }
     // opcode can handle unaligned
     arch->unaligned = dyn->insts[ninst].unaligned;
+    arch->retry_load = dyn->insts[ninst].zmm_retry_load;
     arch->rsp = dyn->insts[ninst].rsp_entry;
     arch->up32 = dyn->insts[ninst].up32_pending;
+    extcache_t entry;
     extcache_t* e = &dyn->insts[ninst].e;
+    if (zmm_join_follows(dyn, ninst)) {
+        entry = dyn->insts[ninst + 1].e;
+        extcacheUnwind(&entry);
+        e = &entry;
+    }
     for (int i = 0; i < 32; ++i) {
         if (!e->extcache[i].t)
             continue;
@@ -187,12 +202,12 @@ static int arch_build(dynarec_rv64_t* dyn, int ninst, arch_build_t* arch)
         arch->mmx = 1;
     if (arch->sse_.sse)
         arch->sse = 1;
-    return arch->flags + arch->x87 + arch->mmx + arch->sse + arch->ymm + arch->zmm + arch->unaligned + (arch->up32 != 0) + (arch->rsp != 0);
+    return arch->flags + arch->x87 + arch->mmx + arch->sse + arch->ymm + arch->zmm + arch->unaligned + arch->retry_load + (arch->up32 != 0) + (arch->rsp != 0);
 }
 
 static int arch_same_state(const instruction_rv64_t* a, const instruction_rv64_t* b)
 {
-    return a->f_entry == b->f_entry && a->unaligned == b->unaligned && a->rsp_entry == b->rsp_entry && a->up32_pending == b->up32_pending && a->e.x87stack == b->e.x87stack
+    return a->f_entry == b->f_entry && a->unaligned == b->unaligned && a->zmm_retry_load == b->zmm_retry_load && a->rsp_entry == b->rsp_entry && a->up32_pending == b->up32_pending && a->e.x87stack == b->e.x87stack
         && !memcmp(a->e.extcache, b->e.extcache, sizeof(a->e.extcache)) && !memcmp(a->e.simd, b->e.simd, sizeof(a->e.simd));
 }
 
@@ -206,7 +221,7 @@ size_t get_size_arch(dynarec_rv64_t* dyn)
     int last = 0;
     if(!dyn->size) return 0;
     for(int i=0; i<dyn->size; ++i) {
-        if (i && seq < ARCH_MAX_SEQ && arch_same_state(&dyn->insts[i], &dyn->insts[i - 1])) {
+        if (i && seq < ARCH_MAX_SEQ && !zmm_join_follows(dyn, i) && !zmm_join_follows(dyn, i - 1) && arch_same_state(&dyn->insts[i], &dyn->insts[i - 1])) {
             ++seq;
             continue;
         }
@@ -235,6 +250,7 @@ static void build_next(arch_arch_t* arch, arch_build_t* build)
     SUPER()
     #undef GO
     arch->unaligned = build->unaligned;
+    arch->retry_load = build->retry_load;
     arch->rsp = build->rsp;
     arch->up32 = build->up32;
     arch->seq = 0;
@@ -342,7 +358,7 @@ void* populate_arch(dynarec_rv64_t* dyn, void* p, size_t sz)
     arch_arch_t* next = p;
     int seq = 0;
     for(int i=0; i<dyn->size; ++i) {
-        if (i && seq < ARCH_MAX_SEQ && arch_same_state(&dyn->insts[i], &dyn->insts[i - 1])) {
+        if (i && seq < ARCH_MAX_SEQ && !zmm_join_follows(dyn, i) && !zmm_join_follows(dyn, i - 1) && arch_same_state(&dyn->insts[i], &dyn->insts[i - 1])) {
             arch->seq = ++seq;
             continue;
         }
@@ -376,7 +392,8 @@ int adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
     if(ninst==0) {
     dynarec_log(LOG_INFO, "\n");
         CHECK_FLAGS(emu);
-        return 0;
+        size_t vlenb = 0;
+        return ((arch_arch_t*)db->arch)->retry_load && !get_vframe(p, &vlenb);
     }
     // look for state at ninst.
     arch_arch_t* arch = db->arch;
@@ -414,12 +431,14 @@ int adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
         dynarec_log(LOG_INFO, " rsp[%d] ", arch->rsp);
         emu->regs[_SP].q[0] += arch->rsp;
     }
-    int live_zmm = 0;
-    if (sse || mmx || ymm || zmm) {
+    // A handler can change VL/VTYPE even when the incoming slots are clean.
+    // Replay the uncommitted load at its guest PC if sigreturn lacks an RVV frame.
+    int restart = 0;
+    if (sse || mmx || ymm || zmm || arch->retry_load) {
         size_t vlenb = 0;
         const void* vframe = get_vframe(p, &vlenb);
+        restart = !vframe && (zmm || arch->retry_load);
         if (zmm) {
-            live_zmm = !vframe;
             dynarec_log(LOG_INFO, " zmm[%x, %s] ", zmm->mask, vframe ? "frame" : "live");
             for (uint32_t mask = zmm->mask; mask; mask &= mask - 1) {
                 int a = __builtin_ctz(mask);
@@ -525,7 +544,7 @@ int adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
         }
     }
     dynarec_log(LOG_INFO, "\n");
-    return live_zmm;
+    return restart;
 }
 
 int arch_unaligned(dynablock_t* db, uintptr_t x64pc)

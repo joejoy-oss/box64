@@ -217,8 +217,8 @@ uintptr_t native_pass(dynarec_native_t* dyn, uintptr_t addr, int alternate, int 
         #endif
         MESSAGE(LOG_DUMP, "New Instruction %s:%p, native:%p\n", is32bits?"x86":"x64",(void*)addr, (void*)dyn->block);
         #if defined(RV64) && STEP > 0
-        // This stage has no common ZMM mapping at loop entries and joins.
-        if ((BOX64ENV(avx512) & 1) &&
+        // A planned ZMM entry reconciles the incoming edges in simd_prepare_entry.
+        if ((BOX64ENV(avx512) & 1) && !dyn->insts[ninst].zmm_entry &&
             (dyn->insts[ninst].pred_sz != 1 || dyn->insts[ninst].pred[0] != ninst - 1 ||
              dyn->insts[ninst].simd_entry))
             simd_forget_zmms(dyn, ninst, x7);
@@ -362,11 +362,11 @@ uintptr_t native_pass(dynarec_native_t* dyn, uintptr_t addr, int alternate, int 
             addr = dynarec64_00(dyn, addr, ip, ninst, rex, &ok, &need_epilog);
         if(dyn->abort)
             return ip;
-        #ifdef RV64
-        if (BOX64ENV(avx512) & 1) simd_finish_zmms(dyn, ninst);
-        #endif
         #if defined(RV64) && STEP == 2
         dyn->insts[ninst].epilog = dyn->native_size;
+        #endif
+        #ifdef RV64
+        if (ok > 0 && (BOX64ENV(avx512) & 1)) simd_finish_zmms(dyn, ninst);
         #endif
         #if defined(RV64) && STEP > 0
         if (ok > 0 && dyn->simd_used) simd_prepare_entry(dyn, ninst + 1, 1);

@@ -407,10 +407,10 @@ int fpuCacheNeedsTransform(dynarec_rv64_t* dyn, int ninst)
         } else if (cache_i2.extcache[i].v)
             ret = 1;
     }
-    for (int a = 0; a < 16; ++a) {
+    for (int a = 0; a < 32; ++a) {
         const simd_cache_t* src = &dyn->e.simd[a];
         const simd_cache_t* dst = &cache_i2.simd[a];
-        unsigned kill = (dyn->insts[i2].simd_kill >> (a * 4)) & SIMD_YMM;
+        unsigned kill = a < 16 ? (dyn->insts[i2].simd_kill >> (a * 4)) & SIMD_YMM : 0;
         if ((src->dirty & ~kill & ~dst->dirty) || (dst->valid & ~(src->valid & ~kill))) return 1;
     }
     return ret;
@@ -1103,8 +1103,40 @@ static void simd_analyze_loop(dynarec_rv64_t* dyn, int header, simd_flow_t* flow
     entry->simd_carry = written & (nonzero | read);
 }
 
+// First-use dataflow for whole ZMMs. A full definition before the first
+// read needs no incoming slot. Other instructions use the regional analysis.
+static void zmm_analyze_entry(dynarec_rv64_t* dyn, int i, uint32_t allowed)
+{
+    instruction_rv64_t* entry = &dyn->insts[i];
+    if (!i || !entry->zmm_live_in || entry->simd_kill || entry->simd_live || entry->simd_carry) return;
+    uint32_t read = 0, written = 0;
+    for (int j = i; j < dyn->size; ++j) {
+        instruction_rv64_t* inst = &dyn->insts[j];
+        if (!inst->zmm_live_in || !inst->x64.alive || (j != i && simd_is_entry(dyn, j))) break;
+        read |= inst->zmm_read & ~written;
+        written |= inst->zmm_defs;
+        if (inst->x64.jmp || !inst->x64.has_next) break;
+    }
+    read &= allowed;
+    // v8-v15 each have room for one of the two competing high-bank guests.
+    read &= ~((read & 0x00ff0000u) << 8);
+    entry->zmm_entry = read;
+    entry->zmm_carry = read & written;
+}
+
 static void simd_analyze_entries(dynarec_rv64_t* dyn)
 {
+    uint32_t allowed = 0;
+    if ((BOX64ENV(avx512) & 1) && !BOX64ENV(dynarec_test) && !BOX64ENV(dynarec_trace)) {
+        allowed = UINT32_MAX;
+        // x87/MMX also use v8-v15. Leave that bank to the ordinary allocator
+        // in mixed blocks, including paths reaching a join from another edge.
+        for (int i = 0; i < dyn->size && allowed == UINT32_MAX; ++i)
+            for (int k = EMM0; k < EMM0 + 8; ++k) {
+                int t = dyn->insts[i].e.extcache[k].t;
+                if (t && t != EXT_CACHE_SIMD) { allowed = 0xffffu; break; }
+            }
+    }
     simd_flow_t* flow = calloc(dyn->size, sizeof(*flow));
     int* work = malloc(dyn->size * sizeof(*work));
     for (int i = 0; i < dyn->size; ++i) {
@@ -1129,6 +1161,7 @@ static void simd_analyze_entries(dynarec_rv64_t* dyn)
         entry->simd_kill = written & ~read;
         if (flow && work) simd_analyze_loop(dyn, i, flow, work);
         entry->simd_carry &= ~entry->simd_kill;
+        if (allowed) zmm_analyze_entry(dyn, i, allowed);
         if (cpuext.vlen < 32) {
             entry->simd_live &= 0x7777777777777777ULL;
             entry->simd_carry &= 0x7777777777777777ULL;

@@ -446,6 +446,14 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
     int scratch_load = vex.m == VEX_M_0F && !vex.evex_aaa && !vex.evex_b && !vex.evex_v &&
         ((opcode == 0x6f && (vex.p == VEX_P_F3 || vex.p == VEX_P_F2)) ||
          (opcode == 0x10 && ((vex.p == VEX_P_NONE && !vex.rex.w) || (vex.p == VEX_P_66 && vex.rex.w))));
+    // These duplicate and broadcast forms also complete their guest load
+    // into a scratch vector or GPR before acquiring a destination slot.
+    if (!is_reg_peek && !vex.evex_aaa && !vex.evex_b && !vex.evex_v) {
+        if (vex.m == VEX_M_0F && (opcode == 0x12 || opcode == 0x16)) scratch_load = 1;
+        if (vex.m == VEX_M_0F38 && vex.p == VEX_P_66 &&
+            (opcode == 0x18 || opcode == 0x19 || opcode == 0x1a || opcode == 0x1b ||
+             opcode == 0x58 || opcode == 0x59 || opcode == 0x78 || opcode == 0x79)) scratch_load = 1;
+    }
     if (!is_reg_peek && !scratch_load) simd_forget_zmms(dyn, ninst, x7);
 #if STEP == 0
     dyn->insts[ninst].zmm_live_in = is_reg_peek || scratch_load;
@@ -500,6 +508,9 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
                     if (esz == 4) VLE32_V(3, x3, VECTOR_MASKED, 0);
                     else          VLE64_V(3, x3, VECTOR_MASKED, 0);
                 } else {
+#if STEP == 0
+                    dyn->insts[ninst].zmm_retry_load = !aligned;
+#endif
                     evex_rv64_set_vl(dyn, ninst, vlen / 8, VECTOR_SEW64);
                     VLE64_V(3, x3, VECTOR_UNMASKED, 0);
                 }
