@@ -352,16 +352,9 @@ static void evex_rv64_exit_to_interpreter(dynarec_rv64_t* dyn, uintptr_t ip, int
 // Compare the MXCSR controls in x3 and x4, excluding sticky status bits.
 static void evex_rv64_mxcsr_controls(dynarec_rv64_t* dyn, int ninst)
 {
-    if (BOX64ENV(dynarec_fastround)) {
-        LHU(x3, xEmu, offsetof(x64emu_t, mxcsr));
-        SRLI(x3, x3, 6);
-        ADDI(x4, xZR, 0x1f80 >> 6);
-    } else {
-        LW(x3, xEmu, offsetof(x64emu_t, mxcsr));
-        MOV32w(x4, 0xffc0);
-        AND(x3, x3, x4);
-        MOV32w(x4, 0x1f80);
-    }
+    LHU(x3, xEmu, offsetof(x64emu_t, mxcsr));
+    SRLI(x3, x3, 6);
+    ADDI(x4, xZR, 0x1f80 >> 6);
 }
 
 static void evex_rv64_check_fp_inputs(dynarec_rv64_t* dyn, uintptr_t ip, int ninst,
@@ -374,7 +367,7 @@ static void evex_rv64_check_fp_inputs(dynarec_rv64_t* dyn, uintptr_t ip, int nin
 #if STEP > 0
     // A successful guard dominates a straight-line run of register FP ops.
     // Other instructions, interpreter calls and alternate entries start a new run.
-    if (register_form && BOX64ENV(dynarec_fastround) && !box64_is32bits &&
+    if (register_form && !box64_is32bits &&
         BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1) &&
         !BOX64ENV(dynarec_test) && !BOX64ENV(dynarec_trace)) {
         instruction_rv64_t* inst = &dyn->insts[ninst];
@@ -401,21 +394,11 @@ static void evex_rv64_check_fp_inputs(dynarec_rv64_t* dyn, uintptr_t ip, int nin
     }
     // NaN payloads and subnormal operands still need x86 handling. The
     // reduction only asks whether any active lane has one of these classes.
-    if (BOX64ENV(dynarec_fastnan)) {
-        VMV_S_X(7, xZR);
-        VREDOR_VS(7, 5, 7, mask ? VECTOR_MASKED : VECTOR_UNMASKED);
-        VMV_X_S(x3, 7);
-        ANDI(x3, x3, 0x324);
-        BEQZ_MARKi(x3, 2);
-    } else {
-        MOV32w(x3, 0x324); // subnormal or NaN
-        VAND_VX(5, 5, x3, VECTOR_UNMASKED);
-        VMSNE_VI(6, 5, 0, VECTOR_UNMASKED);
-        if (mask)
-            VMAND_MM(6, 6, 0);
-        VFIRST_M(x3, 6, VECTOR_UNMASKED);
-        BLT_MARKi(x3, xZR, 2);
-    }
+    VMV_S_X(7, xZR);
+    VREDOR_VS(7, 5, 7, mask ? VECTOR_MASKED : VECTOR_UNMASKED);
+    VMV_X_S(x3, 7);
+    ANDI(x3, x3, 0x324);
+    BEQZ_MARKi(x3, 2);
     MARKi(1);
     evex_rv64_exit_to_interpreter(dyn, ip, ninst);
     MARKi(2);
@@ -425,32 +408,24 @@ static void evex_rv64_check_fp_result(dynarec_rv64_t* dyn, uintptr_t ip, int nin
 {
     int64_t j64;
     MAYUSE(j64);
-    int fast = BOX64ENV(dynarec_fastround);
-    if (fast) {
-        CSRRWI(x3, 0, 0x001); // Read and clear fflags together.
-    } else {
-        FRFLAGS(x3);
-    }
+    CSRRWI(x3, 0, 0x001); // Read and clear fflags together.
     BEQZ_MARKi(x3, 3);
-    if (!fast) FSFLAGSI(0);
     ANDI(x4, x3, 16);
     BEQZ_MARKi(x4, 4);
     // RVV's canonical NaN differs from the x86 indefinite result.
     evex_rv64_exit_to_interpreter(dyn, ip, ninst);
     MARKi(4);
-    if (fast) {
-        // Inexact alone is common in GEMM. PE is sticky, so repeated
-        // inexact results need no new write once the guest can see it.
-        ADDI(x4, xZR, 1 << FR_NX);
-        BNE_MARKi(x3, x4, 5);
-        LWU(x5, xEmu, offsetof(x64emu_t, mxcsr));
-        ANDI(x4, x5, 0x20);
-        BNEZ_MARKi(x4, 3);
-        ORI(x5, x5, 0x20);
-        SW(x5, xEmu, offsetof(x64emu_t, mxcsr));
-        B_MARK4_nocond;
-        MARKi(5);
-    }
+    // Inexact alone is common in GEMM. PE is sticky, so repeated
+    // inexact results need no new write once the guest can see it.
+    ADDI(x4, xZR, 1 << FR_NX);
+    BNE_MARKi(x3, x4, 5);
+    LWU(x5, xEmu, offsetof(x64emu_t, mxcsr));
+    ANDI(x4, x5, 0x20);
+    BNEZ_MARKi(x4, 3);
+    ORI(x5, x5, 0x20);
+    SW(x5, xEmu, offsetof(x64emu_t, mxcsr));
+    B_MARK4_nocond;
+    MARKi(5);
     // NV, DZ, OF, UF, NX -> MXCSR IE, ZE, OE, UE, PE.
     SLLIW(x4, x3, 5);
     ANDI(x4, x4, 32);
