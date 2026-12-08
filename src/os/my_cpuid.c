@@ -7,6 +7,11 @@
 #include "debug.h"
 #include "freq.h"
 
+int avx512_enabled(void)
+{
+    return !box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1);
+}
+
 void my_cpuid(x64emu_t* emu)
 {
     emu->regs[_AX].dword[1] = emu->regs[_DX].dword[1] = emu->regs[_CX].dword[1] = emu->regs[_BX].dword[1] = 0;
@@ -212,7 +217,7 @@ void my_cpuid(x64emu_t* emu)
         case 0x7:
             // extended bits...
             if(subleaf==0) {
-                int avx512_mask = (!box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) ? BOX64ENV(avx512) : 0;
+                int avx512_mask = avx512_enabled() ? BOX64ENV(avx512) : 0;
                 R_RAX = 0;
                 R_RBX = 1<<0 // FSGSBASE
                         | (BOX64ENV(avx)?1:0)<<3  // BMI1

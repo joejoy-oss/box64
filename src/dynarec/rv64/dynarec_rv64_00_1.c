@@ -7,6 +7,7 @@
 #include <assert.h>
 
 #include "debug.h"
+#include "my_cpuid.h"
 #include "box64context.h"
 #include "box64cpu.h"
 #include "emu/x64emu_private.h"
@@ -213,8 +214,8 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
             }
             break;
         case 0x62:
-            if (rex.is32bits) {
-                // BOUND here
+            if (rex.is32bits || !avx512_enabled()) {
+                // Let the interpreter handle BOUND or a disabled EVEX prefix.
                 DEFAULT;
             } else {
                 // Prefer RVV and otherwise interpret this instruction inline.

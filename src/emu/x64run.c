@@ -10,6 +10,7 @@
 #include "x64_signals.h"
 #include "os.h"
 #include "debug.h"
+#include "my_cpuid.h"
 #include "box64stack.h"
 #include "box64cpu.h"
 #include "box64cpu_util.h"
@@ -540,6 +541,10 @@ x64emurun:
             }
             break;
         case 0x62:                  /* EVEX prefix / BOUND Gd, Ed */
+            if(!rex.is32bits && !avx512_enabled()) {
+                unimp = 2;
+                goto fini;
+            }
             nextop = F8;
             if(!rex.is32bits) {
                 vex_t vex = {0};

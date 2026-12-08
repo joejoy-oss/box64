@@ -5,6 +5,7 @@
 #include <errno.h>
 
 #include "debug.h"
+#include "my_cpuid.h"
 #include "box64context.h"
 #include "box64cpu.h"
 #include "emu/x64emu_private.h"
@@ -291,13 +292,17 @@ uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int n
     (void)ip;
     (void)need_epilog;
 
+    rex_t rex = vex.rex;
     uint8_t opcode = PK(0);
-    if (!vex.evex && !vex.rex.is32bits && is_kreg_opcode(vex.m, opcode)) {
+    if (!vex.evex && !rex.is32bits && is_kreg_opcode(vex.m, opcode)) {
+        if (!avx512_enabled()) {
+            DEFAULT;
+            return addr;
+        }
         uintptr_t next = dynarec64_kreg(dyn, addr, ip, ninst, vex);
         return next ? next : rv64_interpret_vector(dyn, addr, ip, ninst, vex);
     }
 
-    rex_t rex = vex.rex;
     int clear_zmm_hi = !vex.evex && !rex.is32bits && !box64_is32bits &&
         BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1);
     int vex_zmm_dst = clear_zmm_hi ? rv64_vex_dest_xmm_reg(vex, opcode, PK(1)) : -1;
