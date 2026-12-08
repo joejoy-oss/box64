@@ -5,11 +5,6 @@
 // (map, pp) buckets, so they are dispatched centrally from RunAVX().
 //
 // Encoding notes verified against real AVX-512 hardware (Intel SDM Vol. 2):
-//  * VEX.L constraints differ by instruction:
-//        L must be 0 : kmov (90..93), knot (44), ktest/kortest (98/99),
-//                      kshift (0F3A 30..33)
-//        L ignored   : kand/kandn/kor/kxor/kxnor (41/42/45/46/47), kadd (4A)
-//        L must be 1 : kunpck (4B)
 //  * Element size is encoded in (pp, W), not VEX.L, and differs between
 //    k<->k/mem (90/91) and k<->GPR (92/93):
 //        90/91 (k,k / m,k) : w=(pp0,W0) b=(pp1,W0) d=(pp1,W1) q=(pp0,W1)
@@ -60,6 +55,7 @@ static inline void kmem_store(uintptr_t ea, int sz, uint64_t v)
 static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
 {
     uint8_t opcode = PK(0);
+    if(!valid_kreg_prefix(vex, opcode)) return 0;
     uint8_t nextop;
     int ksz, is_reg, kd, ks, rm;
     uint64_t a, b, r;
@@ -71,7 +67,6 @@ static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
         // 30/32 are the b/w pair (W0=b, W1=w); 31/33 are the d/q pair (W0=d, W1=q).
         int dq_pair = (opcode & 1) != 0;
         int bytes = dq_pair ? (wide ? 8 : 4) : (wide ? 2 : 1);
-        if(vex.l) return 0;                         // kshift requires L=0
         nextop = F8;
         kd = ((nextop >> 3) & 7) + (vex.rex.r << 3);
         ks = (nextop & 7) + (vex.rex.b << 3);
@@ -89,7 +84,6 @@ static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
     if(opcode >= 0x90 && opcode <= 0x93) {           // kmov family
         ksz = (opcode < 0x92) ? ksz_kk(vex.p, vex.rex.w)
                               : ksz_kgpr(vex.p, vex.rex.w);
-        if(!ksz || vex.l) return 0;                 // kmov requires L=0
         nextop = F8;
         is_reg = ((nextop >> 6) == 3);
         // ModRM.reg is a k register for 90/91/92, but a GPR for 93 (where k is ModRM.rm).
@@ -134,10 +128,7 @@ static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
         return 0;
     }
 
-    // knot / ktest / kortest require L=0; binary logic ops and kadd ignore L.
     ksz = ksz_kk(vex.p, vex.rex.w);
-    int l_sensitive = (opcode == 0x44 || opcode == 0x98 || opcode == 0x99);
-    if(!ksz || (l_sensitive && vex.l)) return 0;
     nextop = F8;
     kd = ((nextop >> 3) & 7) + (vex.rex.r << 3);
     ks = (nextop & 7) + (vex.rex.b << 3);
@@ -171,10 +162,7 @@ static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
     //   pp=00,W=0 -> wd (16->32), pp=00,W=1 -> dq (32->64), pp=01,W=0 -> bw (8->16).
     int kunpck_half = 0;
     if(opcode == 0x4B) {
-        if(!vex.l) return 0;
-        if(vex.p == VEX_P_NONE)                  { kunpck_half = vex.rex.w ? 32 : 16; }
-        else if(vex.p == VEX_P_66 && !vex.rex.w) { kunpck_half = 8; }
-        else return 0;
+        kunpck_half = vex.p == VEX_P_66 ? 8 : (vex.rex.w ? 32 : 16);
         ksz = kunpck_half * 2 / 8;
     }
     if(vex.v > 7) return 0;

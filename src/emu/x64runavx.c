@@ -64,7 +64,7 @@ uintptr_t RunAVX(x64emu_t *emu, vex_t vex, uintptr_t addr, int *step)
     int vex_zmm_clear_dst2 = -1;
     // AVX-512 opmask (k) instructions are VEX-encoded across multiple (map, pp)
     // buckets, so route them centrally before the per-pp AVX handlers.
-    if(!vex.evex && is_kreg_opcode(vex.m, vex.p, PK(0)))
+    if(!vex.evex && is_kreg_opcode(vex.m, PK(0)))
         return RunAVX_KReg(emu, vex, addr);
     if(!vex.evex && !vex.rex.is32bits && !box64_is32bits &&
        BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1)) {

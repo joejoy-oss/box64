@@ -122,6 +122,7 @@ static void rv64_ktruncate(dynarec_rv64_t* dyn, int ninst, int dst, int src, int
 static uintptr_t dynarec64_kreg(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ninst, vex_t vex)
 {
     uint8_t opcode = F8;
+    if (!valid_kreg_prefix(vex, opcode)) return 0;
     uint8_t nextop = F8;
     rex_t rex = vex.rex;
     int is_reg = (nextop >> 6) == 3;
@@ -133,7 +134,7 @@ static uintptr_t dynarec64_kreg(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
     MAYUSE(ip);
 
     if (vex.m == VEX_M_0F3A) {
-        if (!is_reg || vex.l || vex.v || reg > 7 || rm > 7) return 0;
+        if (!is_reg || vex.v || reg > 7 || rm > 7) return 0;
         int size = ((opcode & 1) ? 4 : 1) << rex.w;
         uint8_t count = F8;
         INST_NAME(opcode & 2 ? "KSHIFTL" : "KSHIFTR");
@@ -156,7 +157,7 @@ static uintptr_t dynarec64_kreg(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
 
     if (opcode >= 0x90 && opcode <= 0x93) {
         int size = opcode < 0x92 ? ksz_kk(vex.p, rex.w) : ksz_kgpr(vex.p, rex.w);
-        if (!size || vex.l || vex.v || (opcode != 0x93 && reg > 7) ||
+        if (vex.v || (opcode != 0x93 && reg > 7) ||
             (opcode >= 0x92 && !is_reg) || (opcode == 0x91 && is_reg) ||
             (is_reg && opcode != 0x92 && rm > 7) || (!is_reg && (rex.seg || rex.is67)))
             return 0;
@@ -212,9 +213,8 @@ static uintptr_t dynarec64_kreg(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
 
     int size = ksz_kk(vex.p, rex.w);
     int unary = opcode == 0x44 || opcode == 0x98 || opcode == 0x99;
-    if (!size || !is_reg || reg > 7 || rm > 7 || (unary ? (vex.l || vex.v) : vex.v > 7))
+    if (!is_reg || reg > 7 || rm > 7 || (unary ? vex.v : vex.v > 7))
         return 0;
-    if (opcode == 0x4B && (!vex.l || (vex.p == VEX_P_66 && rex.w))) return 0;
 
     MOV64x(x6, kbase);
     ADD(x6, xEmu, x6);
@@ -288,7 +288,7 @@ uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int n
     (void)need_epilog;
 
     uint8_t opcode = PK(0);
-    if (!vex.rex.is32bits && is_kreg_opcode(vex.m, vex.p, opcode)) {
+    if (!vex.evex && !vex.rex.is32bits && is_kreg_opcode(vex.m, opcode)) {
         uintptr_t next = dynarec64_kreg(dyn, addr, ip, ninst, vex);
         return next ? next : rv64_interpret_vector(dyn, addr, ip, ninst, vex);
     }
