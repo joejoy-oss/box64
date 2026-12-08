@@ -36,10 +36,13 @@ static uintptr_t evex_rv64_geted_imm(dynarec_rv64_t* dyn, uintptr_t addr, int ni
             disp = (int64_t)F32S;
             MOV64x(ed, disp);
         } else {
-            MV(ed, TO_NAT(sibbase + (rex.b << 3)));
+            int base = TO_NAT(sibbase + (rex.b << 3));
+            UP32_READ(base);
+            MV(ed, base);
         }
         if (sibidx != 4) {
             int idx_reg = TO_NAT(sibidx);
+            UP32_READ(idx_reg);
             if (scale == 0) {
                 ADD(ed, ed, idx_reg);
             } else {
@@ -62,7 +65,9 @@ static uintptr_t evex_rv64_geted_imm(dynarec_rv64_t* dyn, uintptr_t addr, int ni
         int32_t d32 = F32S;
         MOV64x(ed, (int64_t)addr + (int64_t)imm_bytes + (int64_t)d32);
     } else {
-        MV(ed, TO_NAT(m + (rex.b << 3)));
+        int base = TO_NAT(m + (rex.b << 3));
+        UP32_READ(base);
+        MV(ed, base);
         if (mod == 1)      disp = (int64_t)F8S * disp8_scale;
         else if (mod == 2) disp = (int64_t)F32S;
         if (disp) {
@@ -1394,7 +1399,9 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             if (sibbase == 5 && mod == 0) {
                 MOV64x(x3, (int64_t)F32S);
             } else {
-                MV(x3, TO_NAT(sibbase + (vex.rex.b << 3)));
+                int base = TO_NAT(sibbase + (vex.rex.b << 3));
+                UP32_READ(base);
+                MV(x3, base);
             }
             int64_t disp = (mod == 1) ? ((int64_t)F8S * val_sz) : (mod == 2) ? (int64_t)F32S : 0;
             if (disp) {
