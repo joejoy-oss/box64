@@ -657,7 +657,7 @@ uintptr_t rv64_interpret_vector(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
     MAYUSE(rex);
     INST_NAME(vex.evex ? "EVEX interpreter call" : "K interpreter call");
 #if STEP == 0
-    dyn->insts[ninst].interpret_inline = 1;
+    dyn->insts[ninst].skip_test_step = 1;
     if (BOX64ENV(dynarec_missing))
         dynarec_log(LOG_NONE, "  RV64 interpreter call @%p %s map=%u pp=%u opcode=%02X modrm=%02X\n",
             (void*)ip, vex.evex ? "EVEX" : "VEX", vex.m, vex.p, opcode, modrm);

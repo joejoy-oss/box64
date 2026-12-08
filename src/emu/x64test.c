@@ -233,8 +233,7 @@ void x64test_step(x64emu_t* ref, uintptr_t ip, int step)
         return;
     }
     if(!step) {
-        // Check the previous instruction, then let the actual interpreter
-        // call execute this one, including any real fault or side effect.
+        // Check the previous instruction and leave this one to the normal execution path.
         if(test->clean && test->emu)
             x64test_check(ref, ip);
         test->clean = 0;

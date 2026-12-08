@@ -288,7 +288,7 @@ uintptr_t native_pass(dynarec_native_t* dyn, uintptr_t addr, int alternate, int 
             #endif
             fpu_reflectcache(dyn, ninst, x1, x2, x3);
             #ifdef RV64
-            GO_TRACE(x64test_step, !dyn->insts[ninst].interpret_inline, x5);
+            GO_TRACE(x64test_step, !dyn->insts[ninst].skip_test_step, x5);
             #else
             GO_TRACE(x64test_step, 1, x5);
             #endif

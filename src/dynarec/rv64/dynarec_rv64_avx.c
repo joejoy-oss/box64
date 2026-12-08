@@ -165,6 +165,10 @@ static uintptr_t dynarec64_kreg(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         uint8_t ed = 0;
         int64_t offset = 0;
         if (!is_reg) {
+#if STEP == 0
+            // The opmask interpreter performs real memory accesses in test mode.
+            dyn->insts[ninst].skip_test_step = 1;
+#endif
             addr = geted(dyn, addr, ninst, nextop, &ed, x3, x4, &offset, rex, NULL, 1, 0);
         }
         MOV64x(x6, kbase);
