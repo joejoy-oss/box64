@@ -217,6 +217,14 @@ static void evex_rv64_commit_vl(dynarec_rv64_t* dyn, int ninst, int dst_reg, int
     }
 }
 
+// A fault at this load can restart the guest instruction: no guest result has been committed.
+static inline void evex_rv64_retry_load(dynarec_rv64_t* dyn, int ninst)
+{
+#if STEP == 0
+    dyn->insts[ninst].zmm_retry_load = 1;
+#endif
+}
+
 // Load vlen-byte src2 (cached reg, full-vector mem, or {1toN} broadcast mem).
 static uintptr_t evex_rv64_get_src2_imm(dynarec_rv64_t* dyn, uintptr_t addr, int ninst,
                                         vex_t vex, uint8_t nextop, int vlen, int esz, int allow_bcast,
@@ -230,8 +238,9 @@ static uintptr_t evex_rv64_get_src2_imm(dynarec_rv64_t* dyn, uintptr_t addr, int
         *out_vr = simd_acquire_zmm(dyn, ninst, rm, pin_mask, 1, 0);
         return addr;
     }
+    if (vex.evex_b && !allow_bcast) return 0;
+    evex_rv64_retry_load(dyn, ninst);
     if (vex.evex_b) {
-        if (!allow_bcast) return 0;
         addr = evex_rv64_geted_imm(dyn, addr, ninst, vex.rex, nextop, x3, esz, imm_bytes);
         if (esz == 4) {
             LW(x5, x3, 0);
@@ -494,6 +503,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
                     evex_rv64_exit_to_interpreter(dyn, ip, ninst);
                     MARK;
                 }
+                evex_rv64_retry_load(dyn, ninst);
                 if (packed_zero_load) {
                     // A host may require natural alignment even for VMOVUPx.
                     ANDI(x4, x3, esz - 1);
@@ -508,9 +518,6 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
                     if (esz == 4) VLE32_V(3, x3, VECTOR_MASKED, 0);
                     else          VLE64_V(3, x3, VECTOR_MASKED, 0);
                 } else {
-#if STEP == 0
-                    dyn->insts[ninst].zmm_retry_load = !aligned;
-#endif
                     evex_rv64_set_vl(dyn, ninst, vlen / 8, VECTOR_SEW64);
                     VLE64_V(3, x3, VECTOR_UNMASKED, 0);
                 }
@@ -589,6 +596,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             evex_rv64_set_vl(dyn, ninst, 1, sew);
             if (old) VMV_V_V(3, old);
             int vm = vex.evex_aaa ? VECTOR_MASKED : VECTOR_UNMASKED;
+            evex_rv64_retry_load(dyn, ninst);
             if (esz == 4) VLE32_V(3, x3, vm, 0);
             else          VLE64_V(3, x3, vm, 0);
         }
@@ -617,6 +625,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
         int vs2;
         if (dup && esz == 8 && vlen == 16 && !is_reg_peek) {
+            evex_rv64_retry_load(dyn, ninst);
             addr = evex_rv64_geted(dyn, addr, ninst, vex.rex, nextop, x3, 8);
             evex_rv64_set_vl(dyn, ninst, 1, VECTOR_SEW64);
             VLE64_V(2, x3, VECTOR_UNMASKED, 0);
@@ -855,6 +864,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             }
         } else {
             addr = evex_rv64_geted(dyn, addr, ninst, vex.rex, nextop, x3, esz);
+            evex_rv64_retry_load(dyn, ninst);
             if (esz == 1)      LBU(x5, x3, 0);
             else if (esz == 2) LHU(x5, x3, 0);
             else if (esz == 4) LW(x5, x3, 0);
@@ -1122,6 +1132,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         ++addr;
         nextop = F8;
         int dst = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
+        evex_rv64_retry_load(dyn, ninst);
         addr = evex_rv64_geted(dyn, addr, ninst, vex.rex, nextop, x3, chunk);
         evex_rv64_set_vl(dyn, ninst, chunk / 8, VECTOR_SEW64);
         VLE64_V(2, x3, VECTOR_UNMASKED, 0);
@@ -1162,6 +1173,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             int src2 = is_reg_peek ? simd_acquire_zmm(dyn, ninst, rm, &pin, 1, 0) : 2;
             if (!is_reg_peek) {
                 evex_rv64_set_vl(dyn, ninst, chunk / 8, VECTOR_SEW64);
+                evex_rv64_retry_load(dyn, ninst);
                 VLE64_V(2, x3, VECTOR_UNMASKED, 0);
             }
             evex_rv64_set_vl(dyn, ninst, vlen / 8, VECTOR_SEW64);

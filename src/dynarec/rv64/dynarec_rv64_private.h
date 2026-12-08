@@ -175,7 +175,7 @@ typedef struct instruction_rv64_s {
     uint8_t             simd_entry, simd_opaque;
     uint32_t            zmm_read, zmm_defs; // full-register effects of native EVEX
     uint32_t            zmm_entry, zmm_carry; // canonical full-register slots at a join
-    uint8_t             zmm_retry_load; // guest destination is committed after the VMOV load
+    uint8_t             zmm_retry_load; // guest result is committed after the faultable load
     uint8_t             zmm_live_in; // the instruction can accept unpublished ZMMs
     uint8_t             interpret_inline;
     uint8_t             evex_mxcsr_checked; // outgoing guard is valid after a register-only FP instruction
