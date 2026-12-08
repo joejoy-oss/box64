@@ -45,7 +45,7 @@ static int rv64_keeps_zmm_cache(uintptr_t addr, rex_t rex)
         case 0x88 ... 0x8a: // MOV between GPRs
             return (PK(1) & 0xc0) == 0xc0;
         case 0xc7: // MOV immediate to a register
-            return (PK(1) >> 6) == 3;
+            return (PK(1) & 0xf8) == 0xc0;
         case 0x3d: case 0xa9: // CMP / TEST accumulator, immediate
         case 0xe9: case 0xeb: // Direct JMP
         case 0x8b: // A MOV load leaves all vector slots intact until a retry.
