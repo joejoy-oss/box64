@@ -387,12 +387,14 @@ uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int n
             MOV64x(x7, offsetof(x64emu_t, zmm_hi));
             ADD(x7, xEmu, x7);
             for (int zi = 0; zi < 16; ++zi) {
+                simd_discard_zmm_upper(dyn, zi);
                 SD(xZR, x7, zi * 32 + 0);
                 SD(xZR, x7, zi * 32 + 8);
                 SD(xZR, x7, zi * 32 + 16);
                 SD(xZR, x7, zi * 32 + 24);
             }
         } else if (vex_zmm_dst >= 0) {
+            simd_discard_zmm_upper(dyn, vex_zmm_dst);
             MOV64x(x7, offsetof(x64emu_t, zmm_hi) + (size_t)vex_zmm_dst * 32);
             ADD(x7, xEmu, x7);
             SD(xZR, x7, 0);
@@ -401,6 +403,7 @@ uintptr_t dynarec64_AVX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int n
             SD(xZR, x7, 24);
             if (vex.m == VEX_M_0F38 && vex.p == VEX_P_66 && opcode >= 0x90 && opcode <= 0x93) {
                 // AVX2 gather also clears its vector mask operand (vvvv), so zero zmm_hi[vex.v].
+                simd_discard_zmm_upper(dyn, vex.v);
                 MOV64x(x7, offsetof(x64emu_t, zmm_hi) + (size_t)vex.v * 32);
                 ADD(x7, xEmu, x7);
                 SD(xZR, x7, 0);

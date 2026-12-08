@@ -23,6 +23,7 @@
     GO(mmx)     \
     GO(sse)     \
     GO(ymm)     \
+    GO(zmm)     \
 
 
 typedef struct arch_flags_s
@@ -66,13 +67,23 @@ typedef struct arch_ymm_s
     uint64_t ymm_pos;   // 4bits for position of each ymm present
 } arch_ymm_t;
 
+typedef struct arch_zmm_s
+{
+    uint32_t mask;
+    uint8_t reg[32];
+    uint8_t valid[32];
+    uint8_t zero[32];
+} arch_zmm_t;
+
+enum { ARCH_MAX_SEQ = 511 };
+
 typedef struct arch_arch_s
 {
     #define GO(A) uint16_t A:1;
     SUPER()
     #undef GO
     uint16_t unaligned:1;
-    uint16_t seq:10;    // how many instruction on the same values
+    uint16_t seq:9;      // how many instruction on the same values
     int16_t rsp;        // pending rsp offset at the end of this instruction
     uint16_t up32;      // GPRs with pending 32-bit zero-up at the end of this instruction
 } arch_arch_t;
@@ -133,7 +144,8 @@ static int arch_build(dynarec_rv64_t* dyn, int ninst, arch_build_t* arch)
             case EXT_CACHE_SS:
             case EXT_CACHE_SD:
             case EXT_CACHE_SIMD: {
-                int xmm = e->extcache[i].n & 15;
+                int xmm = e->extcache[i].n;
+                if (xmm >= 16) break;
                 arch->sse_.sse |= (uint16_t)(1 << xmm);
                 if (e->extcache[i].t == EXT_CACHE_SIMD) arch->sse_.vector |= (uint16_t)(1 << xmm);
                 arch->sse_.reg[xmm] = (uint8_t)reg;
@@ -157,6 +169,16 @@ static int arch_build(dynarec_rv64_t* dyn, int ninst, arch_build_t* arch)
             arch->sse_.vector |= 1u << a;
         }
     }
+    for (int a = 0; a < 32; ++a) {
+        const simd_cache_t* c = &e->simd[a];
+        unsigned dirty = c->dirty & (a < 16 ? SIMD_HI256 : SIMD_ZMM);
+        if (!dirty) continue;
+        arch->zmm_.mask |= 1u << a;
+        arch->zmm_.reg[a] = e->ssecache[a].reg;
+        arch->zmm_.valid[a] = c->valid & dirty & ~c->zero;
+        arch->zmm_.zero[a] = c->zero & dirty;
+    }
+    arch->zmm = arch->zmm_.mask != 0;
     if (arch->ymm_.ymm || arch->ymm_.ymm0)
         arch->ymm = 1;
     if (arch->x87_.x87 || arch->x87_.delta)
@@ -165,7 +187,7 @@ static int arch_build(dynarec_rv64_t* dyn, int ninst, arch_build_t* arch)
         arch->mmx = 1;
     if (arch->sse_.sse)
         arch->sse = 1;
-    return arch->flags + arch->x87 + arch->mmx + arch->sse + arch->ymm + arch->unaligned + (arch->up32 != 0) + (arch->rsp != 0);
+    return arch->flags + arch->x87 + arch->mmx + arch->sse + arch->ymm + arch->zmm + arch->unaligned + (arch->up32 != 0) + (arch->rsp != 0);
 }
 
 static int arch_same_state(const instruction_rv64_t* a, const instruction_rv64_t* b)
@@ -184,12 +206,12 @@ size_t get_size_arch(dynarec_rv64_t* dyn)
     int last = 0;
     if(!dyn->size) return 0;
     for(int i=0; i<dyn->size; ++i) {
-        if (i && seq < 1023 && arch_same_state(&dyn->insts[i], &dyn->insts[i - 1])) {
+        if (i && seq < ARCH_MAX_SEQ && arch_same_state(&dyn->insts[i], &dyn->insts[i - 1])) {
             ++seq;
             continue;
         }
         last = arch_build(dyn, i, &build);
-        if((!memcmp(&build, &previous, sizeof(arch_build_t))) && (seq<((1<<10)-1)) && i) {
+        if((!memcmp(&build, &previous, sizeof(arch_build_t))) && (seq < ARCH_MAX_SEQ) && i) {
             // same sequence, increment
             ++seq;
         } else {
@@ -244,14 +266,19 @@ static int read_vector_reg(const void* vframe, size_t vlenb, int reg, void* buf,
         return 1;
     }
 
-    // HACK: if vframe is absent, the live register is read instead.
+    // QEMU linux-user may omit the vector frame. Leave the interrupted
+    // instruction's VL, VTYPE and VSTART intact after reading the live register.
+    unsigned long vl, vtype, vstart;
     switch (reg & 31) {
-#define VREG_CASE(N)                                                                            \
-    case N:                                                                                     \
-        __asm__ volatile(".option push\n\t.option arch, +v\n\tvsetvli t0, %1, 0\n\tvse8.v v" #N \
-                         ", (%0)\n\t.option pop\n\t" ::"r"(buf),                                \
-            "r"(sz)                                                                             \
-            : "memory", "t0");                                                                  \
+#define VREG_CASE(N)                                                       \
+    case N:                                                                \
+        __asm__ volatile(".option push\n\t.option arch, +v\n\t"           \
+                         "csrr %0, vl\n\tcsrr %1, vtype\n\tcsrr %2, vstart\n\t" \
+                         "vsetvli zero, %4, e8, m1, ta, ma\n\t"             \
+                         "vse8.v v" #N ", (%3)\n\t"                        \
+                         "vsetvl zero, %0, %1\n\tcsrw vstart, %2\n\t.option pop\n\t" \
+                         : "=&r"(vl), "=&r"(vtype), "=&r"(vstart)          \
+                         : "r"(buf), "r"(sz) : "memory");                  \
         return 1;
         VREG_CASE(0)
         VREG_CASE(1)
@@ -315,12 +342,12 @@ void* populate_arch(dynarec_rv64_t* dyn, void* p, size_t sz)
     arch_arch_t* next = p;
     int seq = 0;
     for(int i=0; i<dyn->size; ++i) {
-        if (i && seq < 1023 && arch_same_state(&dyn->insts[i], &dyn->insts[i - 1])) {
+        if (i && seq < ARCH_MAX_SEQ && arch_same_state(&dyn->insts[i], &dyn->insts[i - 1])) {
             arch->seq = ++seq;
             continue;
         }
         arch_build(dyn, i, &build);
-        if((!memcmp(&build, &previous, sizeof(arch_build_t))) && (seq<((1<<10)-1)) && i) {
+        if((!memcmp(&build, &previous, sizeof(arch_build_t))) && (seq < ARCH_MAX_SEQ) && i) {
             // same sequence, increment
             seq++;
             arch->seq = seq;
@@ -387,9 +414,28 @@ void adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
         dynarec_log(LOG_INFO, " rsp[%d] ", arch->rsp);
         emu->regs[_SP].q[0] += arch->rsp;
     }
-    if (sse || mmx || ymm) {
+    if (sse || mmx || ymm || zmm) {
         size_t vlenb = 0;
         const void* vframe = get_vframe(p, &vlenb);
+        if (zmm) {
+            dynarec_log(LOG_INFO, " zmm[%x, %s] ", zmm->mask, vframe ? "frame" : "live");
+            for (uint32_t mask = zmm->mask; mask; mask &= mask - 1) {
+                int a = __builtin_ctz(mask);
+                uint64_t value[8];
+                uint64_t live[8];
+                getZMM(emu, a, value);
+                unsigned valid = zmm->valid[a];
+                unsigned zero = zmm->zero[a];
+                if (valid && !read_vector_reg(vframe, vlenb, zmm->reg[a], live, sizeof(live))) valid = 0;
+                static const unsigned offsets[] = {0, 4, 8, 16, 32, 64};
+                for (unsigned r = 0; r < 5; ++r) {
+                    unsigned off = offsets[r], bytes = offsets[r + 1] - off;
+                    if (zero & (1u << r)) memset((uint8_t*)value + off, 0, bytes);
+                    else if (valid & (1u << r)) memcpy((uint8_t*)value + off, (uint8_t*)live + off, bytes);
+                }
+                setZMM(emu, a, value);
+            }
+        }
         if (sse) {
             dynarec_log(LOG_INFO, " sse[%x, vector=%x, %s] ", sse->sse, sse->vector, vframe ? "frame" : "live");
             for (int i = 0; i < 16; ++i) {

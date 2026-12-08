@@ -24,14 +24,15 @@
 #include "dynarec_rv64_functions.h"
 #include "../dynarec_helper.h"
 
-// These instructions neither fault on data memory nor use host vector state.
-// Discard mappings before a guest load/store can enter a signal handler.
+// Keep the shared low bank across register-only integer operations and
+// when a legacy SIMD decoder can use the same cache.
 static int rv64_keeps_zmm_cache(uintptr_t addr, rex_t rex)
 {
-    if (rex.is32bits || rex.isf0 || rex.is66 || rex.is67 || rex.rep || rex.seg)
+    if (rex.is32bits || rex.isf0 || rex.is66 || rex.is67 || rex.seg)
         return 0;
     switch (PK(0)) {
         case 0x62: // EVEX
+        case 0xc4: case 0xc5: // VEX
             return !rex.rex;
         case 0x00 ... 0x03: // ADD
         case 0x08 ... 0x0b: // OR
@@ -52,7 +53,8 @@ static int rv64_keeps_zmm_cache(uintptr_t addr, rex_t rex)
             return (PK(1) & 0xf0) == 0xc0;
         case 0x0f: {
             uint8_t op = PK(1);
-            return (op >= 0x18 && op <= 0x1f) || // PREFETCH and NOP
+            return (op >= 0x10 && op <= 0x1f) || // SSE moves, PREFETCH and NOP
+                (op >= 0x28 && op <= 0x2f) || (op >= 0x50 && op <= 0x7f) ||
                 (op >= 0x40 && op <= 0x4f && (PK(2) & 0xc0) == 0xc0) || // Register CMOV
                 (op >= 0x80 && op <= 0x8f);   // Near Jcc
         }
@@ -66,8 +68,14 @@ uintptr_t dynarec64_00(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
     uint8_t opcode;
 
     opcode = PK(0);
-    if (dyn->evex_zmm_active && !rv64_keeps_zmm_cache(addr, rex))
-        evex_zmm_flush(dyn, ninst, 0);
+    if (BOX64ENV(avx512) & 1) {
+        if (!rv64_keeps_zmm_cache(addr, rex)) simd_forget_zmms(dyn, ninst, x7);
+        else if (opcode == 0xc4 || opcode == 0xc5 ||
+                 (opcode == 0x0f && ((PK(1) >= 0x10 && PK(1) <= 0x17) ||
+                                     (PK(1) >= 0x28 && PK(1) <= 0x2f) ||
+                                     (PK(1) >= 0x50 && PK(1) <= 0x7f))))
+            simd_forget_high_zmms(dyn, ninst, x7);
+    }
     switch (opcode) {
         case 0x00 ... 0x3f: addr = dynarec64_00_0(dyn, addr, ip, ninst, rex, ok, need_epilog); break;
         case 0x40 ... 0x7f: addr = dynarec64_00_1(dyn, addr, ip, ninst, rex, ok, need_epilog); break;

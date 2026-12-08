@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 // RV64 DynaRec RVV 1.0 (VLEN=512, LMUL=1) translator for EVEX (AVX-512F/BW/DQ/VL).
 // Features:
-//  - 12-slot ZMM register cache (v16..v27) with LRU eviction. Published
-//    values can stay cached across side-effect-free integer operations.
-//  - Cross-instruction VSETIVLI/VSETVLI elision via dyn->evex_vl_cfg.
+//  - Shared SIMD cache for XMM/YMM/ZMM and shared RVV configuration.
 //  - Full 128/256/512-bit VL support with exact AVX-512 upper-bit zeroing.
 //  - Register-form masked {k}/{z} translation via RVV v0 + vmerge.vvm.
 //  - Native RVV 1.0 translation for vector moves, FP/int arithmetic, bitwise,
@@ -16,28 +14,15 @@ static inline int evex_rv64_sew(int esz)
     return (esz == 1) ? VECTOR_SEW8 : (esz == 2) ? VECTOR_SEW16 : (esz == 4) ? VECTOR_SEW32 : VECTOR_SEW64;
 }
 
-// Emit VSETIVLI (vl <= 31) or VSETVLI (vl == 32/64) only when (vl, sew) changes.
-// Uses x6 as scratch when vl > 31 so x3/x4/x5 remain untouched.
 static inline void evex_rv64_set_vl(dynarec_rv64_t* dyn, int ninst, int vl, int sew)
 {
-    int16_t cfg = (int16_t)((vl << 4) | sew);
-    if (dyn->evex_vl_cfg != cfg) {
-        if (vl <= 31) {
-            VSETIVLI(xZR, vl, (sew << 3) | VECTOR_LMUL1);
-        } else {
-            ADDI(x6, xZR, vl);
-            VSETVLI(xZR, x6, (sew << 3) | VECTOR_LMUL1);
-        }
-        dyn->evex_vl_cfg = cfg;
-    }
+    rvv_set_config(dyn, ninst, x7, sew, VECTOR_LMUL1, vl);
 }
 
 // Compute 64-bit effective address with EVEX compressed disp8 * disp8_scale into `ed` (scratch x3).
 static uintptr_t evex_rv64_geted_imm(dynarec_rv64_t* dyn, uintptr_t addr, int ninst,
                                      rex_t rex, uint8_t nextop, int ed, int disp8_scale, int imm_bytes)
 {
-    // A guest memory fault can expose the vector state from earlier instructions.
-    evex_zmm_flush(dyn, ninst, 1);
     uint8_t mod = nextop >> 6;
     uint8_t m = nextop & 7;
     int64_t disp = 0;
@@ -98,7 +83,7 @@ static inline uintptr_t evex_rv64_geted(dynarec_rv64_t* dyn, uintptr_t addr, int
     return evex_rv64_geted_imm(dyn, addr, ninst, rex, nextop, ed, disp8_scale, 0);
 }
 
-// Raw memory load/store of ZMM `n` (0..31) between x64emu_t and RVV reg `vr`.
+// Gather/scatter directly accesses backing state for partial fault completion.
 static void evex_rv64_raw_load_zmm(dynarec_rv64_t* dyn, int ninst, int n, int vd, int vtmp)
 {
     if (n >= 16) {
@@ -140,82 +125,32 @@ static void evex_rv64_raw_store_zmm(dynarec_rv64_t* dyn, int ninst, int n, int v
     }
 }
 
-// Publish the completed instruction for signal handlers and keep its mapping.
+// Publish the completed instruction while retaining the shared slot.
 static inline void evex_zmm_publish(dynarec_rv64_t* dyn, int ninst)
 {
-    for (int i = 0; i < 12; ++i) {
-        if (!dyn->evex_zmm_dirty[i]) continue;
-        evex_rv64_raw_store_zmm(dyn, ninst, dyn->evex_zmm_slot[i], 16 + i, 4);
-        dyn->evex_zmm_dirty[i] = 0;
+    while (dyn->evex_written) {
+        int z = __builtin_ctz(dyn->evex_written);
+        dyn->evex_written &= dyn->evex_written - 1;
+        simd_flush(dyn, ninst, x7, z, SIMD_ZMM, 1);
     }
 }
 
-// Initialize the 12-slot ZMM cache on entry to an EVEX run.
 static inline void evex_zmm_cache_enter(dynarec_rv64_t* dyn, int ninst)
 {
 #if STEP == 0
-    // Legacy SIMD dataflow must not preload into the EVEX vector slots.
+    // The legacy entry analysis tracks the XMM/YMM regions only.
     dyn->insts[ninst].simd_opaque = 1;
 #endif
-    if (!dyn->evex_zmm_active) {
-        BARRIER(BARRIER_FLOAT);
-        for (int i = 0; i < 12; ++i) {
-            dyn->evex_zmm_slot[i] = -1;
-            dyn->evex_zmm_dirty[i] = 0;
-            dyn->evex_zmm_age[i] = 0;
-        }
-        dyn->evex_zmm_active = 1;
-        dyn->evex_vl_cfg = -1;
-    }
-}
-
-// Acquire an RVV register (v16..v27) caching ZMM `z` (0..31).
-static int evex_zmm_acquire(dynarec_rv64_t* dyn, int ninst, int z,
-                            uint32_t* pin_mask, int load_if_miss, int mark_dirty)
-{
-    for (int i = 0; i < 12; ++i)
-        if (dyn->evex_zmm_slot[i] >= 0 && dyn->evex_zmm_age[i] < 250)
-            dyn->evex_zmm_age[i]++;
-
-    for (int i = 0; i < 12; ++i) {
-        if (dyn->evex_zmm_slot[i] == z) {
-            dyn->evex_zmm_age[i] = 0;
-            if (mark_dirty) dyn->evex_zmm_dirty[i] = 1;
-            *pin_mask |= (1U << i);
-            return 16 + i;
-        }
-    }
-
-    int victim = -1;
-    for (int i = 0; i < 12; ++i) {
-        if (dyn->evex_zmm_slot[i] < 0 && !(*pin_mask & (1U << i))) {
-            victim = i;
+    for (int i = EMM0; i < EMM0 + 8; ++i) {
+        int type = dyn->e.extcache[i].t;
+        if (type != EXT_CACHE_NONE && type != EXT_CACHE_SIMD) {
+            mmx_purgecache(dyn, ninst, 0, x1);
+            x87_purgecache(dyn, ninst, 0, x1, x2, x3);
             break;
         }
     }
-    if (victim < 0) {
-        int best_age = -1;
-        for (int i = 0; i < 12; ++i) {
-            if (*pin_mask & (1U << i)) continue;
-            int score = (int)dyn->evex_zmm_age[i] * 2 + (dyn->evex_zmm_dirty[i] ? 0 : 1);
-            if (score > best_age) {
-                best_age = score;
-                victim = i;
-            }
-        }
-        if (dyn->evex_zmm_dirty[victim]) {
-            evex_rv64_raw_store_zmm(dyn, ninst, dyn->evex_zmm_slot[victim], 16 + victim, 4);
-        }
-    }
-
-    dyn->evex_zmm_slot[victim] = (int8_t)z;
-    dyn->evex_zmm_dirty[victim] = (uint8_t)(mark_dirty ? 1 : 0);
-    dyn->evex_zmm_age[victim] = 0;
-    *pin_mask |= (1U << victim);
-
-    if (load_if_miss)
-        evex_rv64_raw_load_zmm(dyn, ninst, z, 16 + victim, 4);
-    return 16 + victim;
+    // EVEX helpers use v0-v3 and v5-v7 directly. Shared materialization can use v4.
+    dyn->e.vpu_scratch |= 0x00ee;
 }
 
 // Load kreg[aaa] into RVV mask register v0.
@@ -241,7 +176,7 @@ static inline void evex_rv64_mask_bits(dynarec_rv64_t* dyn, int ninst, uint64_t 
 static void evex_rv64_commit_vl(dynarec_rv64_t* dyn, int ninst, int dst_reg, int vres,
                                 int vlen, int esz, int aaa, int zeroing, uint32_t* pin_mask)
 {
-    int vdst = evex_zmm_acquire(dyn, ninst, dst_reg, pin_mask, (aaa && !zeroing) ? 1 : 0, 1);
+    int vdst = simd_acquire_zmm(dyn, ninst, dst_reg, pin_mask, (aaa && !zeroing) ? 1 : 0, 1);
     int vl  = vlen / esz;
     int sew = evex_rv64_sew(esz);
 
@@ -302,7 +237,7 @@ static uintptr_t evex_rv64_get_src2_imm(dynarec_rv64_t* dyn, uintptr_t addr, int
         if (vex.evex_b) return 0; // ER/SAE -> interpreter
         int rm = (nextop & 7) + (vex.rex.b << 3) + (vex.rex.x << 4);
         if (rm > 31) return 0;
-        *out_vr = evex_zmm_acquire(dyn, ninst, rm, pin_mask, 1, 0);
+        *out_vr = simd_acquire_zmm(dyn, ninst, rm, pin_mask, 1, 0);
         return addr;
     }
     if (vex.evex_b) {
@@ -338,9 +273,7 @@ static inline uintptr_t evex_rv64_get_src2(dynarec_rv64_t* dyn, uintptr_t addr, 
 // becomes dirty. Publish prior guest state, then retry at the same guest RIP.
 static void evex_rv64_exit_to_interpreter(dynarec_rv64_t* dyn, uintptr_t ip, int ninst)
 {
-    int16_t vector_config = dyn->evex_vl_cfg;
     fpu_exitcache(dyn, ninst, x3, x4, x5);
-    dyn->evex_vl_cfg = vector_config;
     LW(x3, xEmu, offsetof(x64emu_t, error));
     ORI(x3, x3, ERR_INTERPRET_NEXT);
     SW(x3, xEmu, offsetof(x64emu_t, error));
@@ -520,7 +453,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
 
     // Re-acquire per-instruction operands for forms that can fault on guest
     // memory. No cached host registers are carried into a fault retry.
-    if (!is_reg_peek) evex_zmm_flush(dyn, ninst, 0);
+    if (!is_reg_peek) simd_forget_zmms(dyn, ninst, x7);
 
     rex_t rex = vex.rex;
     (void)rex;
@@ -547,7 +480,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         if (!store) {
             if (mod == 3) {
                 int rm = (nextop & 7) + (vex.rex.b << 3) + (vex.rex.x << 4);
-                int vsrc = evex_zmm_acquire(dyn, ninst, rm, &pin, 1, 0);
+                int vsrc = simd_acquire_zmm(dyn, ninst, rm, &pin, 1, 0);
                 evex_rv64_commit_vl(dyn, ninst, reg, vsrc, vlen, esz, vex.evex_aaa, vex.evex_z, &pin);
             } else {
                 addr = evex_rv64_geted(dyn, addr, ninst, vex.rex, nextop, x3, vlen);
@@ -577,7 +510,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
                 evex_rv64_commit_vl(dyn, ninst, reg, 3, vlen, esz, 0, 0, &pin);
             }
         } else {
-            int vsrc = evex_zmm_acquire(dyn, ninst, reg, &pin, 1, 0);
+            int vsrc = simd_acquire_zmm(dyn, ninst, reg, &pin, 1, 0);
             if (mod == 3) {
                 int rm = (nextop & 7) + (vex.rex.b << 3) + (vex.rex.x << 4);
                 evex_rv64_commit_vl(dyn, ninst, rm, vsrc, vlen, esz, vex.evex_aaa, vex.evex_z, &pin);
@@ -611,9 +544,9 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         int rm = (nextop & 7) + (vex.rex.b << 3) + (vex.rex.x << 4);
         int dst = is_reg_peek && store ? rm : reg;
         if (is_reg_peek) {
-            int upper = evex_zmm_acquire(dyn, ninst, vex.evex_v, &pin, 1, 0);
-            int low = evex_zmm_acquire(dyn, ninst, store ? reg : rm, &pin, 1, 0);
-            int old = vex.evex_aaa && !vex.evex_z ? evex_zmm_acquire(dyn, ninst, dst, &pin, 1, 0) : 0;
+            int upper = simd_acquire_zmm(dyn, ninst, vex.evex_v, &pin, 1, 0);
+            int low = simd_acquire_zmm(dyn, ninst, store ? reg : rm, &pin, 1, 0);
+            int old = vex.evex_aaa && !vex.evex_z ? simd_acquire_zmm(dyn, ninst, dst, &pin, 1, 0) : 0;
             evex_rv64_set_vl(dyn, ninst, 16 / esz, sew);
             VMV_V_V(3, upper);
             if (vex.evex_aaa) evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
@@ -633,7 +566,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             MARK;
             if (store) {
                 // Acquire may use x5 but preserves the address in x3.
-                int src = evex_zmm_acquire(dyn, ninst, reg, &pin, 1, 0);
+                int src = simd_acquire_zmm(dyn, ninst, reg, &pin, 1, 0);
                 if (vex.evex_aaa) evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
                 evex_rv64_set_vl(dyn, ninst, 1, sew);
                 int vm = vex.evex_aaa ? VECTOR_MASKED : VECTOR_UNMASKED;
@@ -642,7 +575,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
                 dyn->vector_eew = VECTOR_SEWNA;
                 return addr;
             }
-            int old = vex.evex_aaa && !vex.evex_z ? evex_zmm_acquire(dyn, ninst, dst, &pin, 1, 0) : 0;
+            int old = vex.evex_aaa && !vex.evex_z ? simd_acquire_zmm(dyn, ninst, dst, &pin, 1, 0) : 0;
             evex_rv64_set_vl(dyn, ninst, 16 / esz, sew);
             VMV_V_I(3, 0);
             if (vex.evex_aaa) evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
@@ -684,7 +617,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         } else {
             addr = evex_rv64_get_src2(dyn, addr, ninst, vex, nextop, vlen, esz, unpack, 2, &pin, &vs2);
         }
-        int vs1 = unpack ? evex_zmm_acquire(dyn, ninst, vex.evex_v, &pin, 1, 0) : 0;
+        int vs1 = unpack ? simd_acquire_zmm(dyn, ninst, vex.evex_v, &pin, 1, 0) : 0;
         if (unpack) evex_rv64_mask_bits(dyn, ninst, 0xaaaa);
         evex_rv64_set_vl(dyn, ninst, lanes, sew);
         VID_V(1, VECTOR_UNMASKED);
@@ -757,12 +690,12 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         nextop = F8;
         int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
         int vvvv = vex.evex_v;
-        int vs1 = evex_zmm_acquire(dyn, ninst, vvvv, &pin, 1, 0);
+        int vs1 = simd_acquire_zmm(dyn, ninst, vvvv, &pin, 1, 0);
         int vs2 = 0;
         addr = evex_rv64_get_src2(dyn, addr, ninst, vex, nextop, vlen, esz, (esz >= 4), 2, &pin, &vs2);
         int is_fp = opcode == 0x58 || opcode == 0x59 || opcode == 0x5C || opcode == 0x5E;
         int vout = (is_fp || vex.evex_aaa || vlen < 64) ? 3 :
-            evex_zmm_acquire(dyn, ninst, reg, &pin, 0, 1);
+            simd_acquire_zmm(dyn, ninst, reg, &pin, 0, 1);
 
         if (opcode == 0x54 || opcode == 0x55 || opcode == 0x56 || opcode == 0x57 ||
             opcode == 0xDB || opcode == 0xDF || opcode == 0xEB || opcode == 0xEF) {
@@ -827,10 +760,10 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         nextop = F8;
         int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
         int vvvv = vex.evex_v;
-        int vs1 = evex_zmm_acquire(dyn, ninst, vvvv, &pin, 1, 0);
+        int vs1 = simd_acquire_zmm(dyn, ninst, vvvv, &pin, 1, 0);
         int vs2 = 0;
         addr = evex_rv64_get_src2(dyn, addr, ninst, vex, nextop, vlen, esz, (esz >= 4), 2, &pin, &vs2);
-        int vout = (vex.evex_aaa || vlen < 64) ? 3 : evex_zmm_acquire(dyn, ninst, reg, &pin, 0, 1);
+        int vout = (vex.evex_aaa || vlen < 64) ? 3 : simd_acquire_zmm(dyn, ninst, reg, &pin, 0, 1);
         evex_rv64_set_vl(dyn, ninst, vlen / esz, evex_rv64_sew(esz));
         if (opcode == 0x40)                         VMUL_VV(vout, vs1, vs2, VECTOR_UNMASKED);
         else if (opcode == 0x38 || opcode == 0x39)  VMIN_VV(vout, vs1, vs2, VECTOR_UNMASKED);
@@ -854,7 +787,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         nextop = F8;
         int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
         int vvvv = vex.evex_v;
-        int vs1 = evex_zmm_acquire(dyn, ninst, vvvv, &pin, 1, 0);
+        int vs1 = simd_acquire_zmm(dyn, ninst, vvvv, &pin, 1, 0);
         int vs2 = 0;
         addr = evex_rv64_get_src2(dyn, addr, ninst, vex, nextop, vlen, esz, (esz >= 4), 2, &pin, &vs2);
         if (!vex.evex_aaa) {
@@ -899,13 +832,12 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             MV(x5, TO_NAT(gpr));
         } else if (mod == 3) {
             int rm = (nextop & 7) + (vex.rex.b << 3) + (vex.rex.x << 4);
-            int cached_rm = -1;
-            for (int i = 0; i < 12; ++i)
-                if (dyn->evex_zmm_slot[i] == rm) { cached_rm = 16 + i; break; }
-            if (cached_rm >= 0) {
+            if (dyn->e.ssecache[rm].v != -1 && dyn->e.ssecache[rm].vector &&
+                (dyn->e.simd[rm].valid & (esz == 8 ? SIMD_LO64 : SIMD_LO32)) == (esz == 8 ? SIMD_LO64 : SIMD_LO32)) {
                 evex_rv64_set_vl(dyn, ninst, 1, evex_rv64_sew(esz));
-                VMV_X_S(x5, cached_rm);
+                VMV_X_S(x5, dyn->e.ssecache[rm].reg);
             } else {
+                if (rm < 16) simd_reflect_fp_reg(dyn, ninst, x7, rm);
                 MOV64x(x5, (rm >= 16) ? (offsetof(x64emu_t, zmm_ext) + (size_t)(rm - 16) * 64)
                                       : (offsetof(x64emu_t, ymm256) + (size_t)rm * 32));
                 ADD(x5, xEmu, x5);
@@ -921,7 +853,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             else if (esz == 4) LW(x5, x3, 0);
             else               LD(x5, x3, 0);
         }
-        int vout = (vex.evex_aaa || vlen < 64) ? 1 : evex_zmm_acquire(dyn, ninst, reg, &pin, 0, 1);
+        int vout = (vex.evex_aaa || vlen < 64) ? 1 : simd_acquire_zmm(dyn, ninst, reg, &pin, 0, 1);
         evex_rv64_set_vl(dyn, ninst, vlen / esz, evex_rv64_sew(esz));
         VMV_V_X(vout, x5);
         if (vout == 1)
@@ -947,8 +879,8 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         int form = (opcode >> 4) & 0xF;
         int low  = opcode & 0xF;
 
-        int vr1 = evex_zmm_acquire(dyn, ninst, reg,  &pin, 1, 0);
-        int vr2 = evex_zmm_acquire(dyn, ninst, vvvv, &pin, 1, 0);
+        int vr1 = simd_acquire_zmm(dyn, ninst, reg,  &pin, 1, 0);
+        int vr2 = simd_acquire_zmm(dyn, ninst, vvvv, &pin, 1, 0);
         int vr3 = 0;
         addr = evex_rv64_get_src2(dyn, addr, ninst, vex, nextop, vlen, esz, 1, 2, &pin, &vr3);
 
@@ -1019,7 +951,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         nextop = F8;
         int kdst = ((nextop >> 3) & 7);
         int vvvv = vex.evex_v;
-        int vs1 = evex_zmm_acquire(dyn, ninst, vvvv, &pin, 1, 0);
+        int vs1 = simd_acquire_zmm(dyn, ninst, vvvv, &pin, 1, 0);
         int vs2 = 0;
         addr = evex_rv64_get_src2_imm(dyn, addr, ninst, vex, nextop, vlen, esz, (esz >= 4), has_imm ? 1 : 0, 2, &pin, &vs2);
         uint8_t imm = has_imm ? F8 : 0;
@@ -1211,7 +1143,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         int offset = lane * (chunk / 8);
         int esz = vex.rex.w ? 8 : 4;
         if (extract) {
-            int src = evex_zmm_acquire(dyn, ninst, reg, &pin, 1, 0);
+            int src = simd_acquire_zmm(dyn, ninst, reg, &pin, 1, 0);
             evex_rv64_set_vl(dyn, ninst, chunk / 8, VECTOR_SEW64);
             VSLIDEDOWN_VI(3, src, offset, VECTOR_UNMASKED);
             if (is_reg_peek)
@@ -1219,8 +1151,8 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             else
                 VSE64_V(3, x3, VECTOR_UNMASKED, 0);
         } else {
-            int src1 = evex_zmm_acquire(dyn, ninst, vex.evex_v, &pin, 1, 0);
-            int src2 = is_reg_peek ? evex_zmm_acquire(dyn, ninst, rm, &pin, 1, 0) : 2;
+            int src1 = simd_acquire_zmm(dyn, ninst, vex.evex_v, &pin, 1, 0);
+            int src2 = is_reg_peek ? simd_acquire_zmm(dyn, ninst, rm, &pin, 1, 0) : 2;
             if (!is_reg_peek) {
                 evex_rv64_set_vl(dyn, ninst, chunk / 8, VECTOR_SEW64);
                 VLE64_V(2, x3, VECTOR_UNMASKED, 0);
@@ -1252,9 +1184,9 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         int dst = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
         int src2;
         addr = evex_rv64_get_src2_imm(dyn, addr, ninst, vex, nextop, vlen, esz, 1, imm_bytes, 2, &pin, &src2);
-        int src1 = perm_lane_imm ? 0 : evex_zmm_acquire(dyn, ninst, vex.evex_v, &pin, 1, 0);
+        int src1 = perm_lane_imm ? 0 : simd_acquire_zmm(dyn, ninst, vex.evex_v, &pin, 1, 0);
         if (perm_two_tables) {
-            int table1 = evex_zmm_acquire(dyn, ninst, dst, &pin, 1, 0);
+            int table1 = simd_acquire_zmm(dyn, ninst, dst, &pin, 1, 0);
             evex_rv64_set_vl(dyn, ninst, lanes, sew);
             VAND_VI(1, src1, lanes - 1, VECTOR_UNMASKED);
             ADDI(x5, xZR, lanes);
@@ -1319,7 +1251,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         int reg = ((nextop >> 3) & 7) + (vex.rex.r << 3) + (vex.rprime << 4);
         if (is_var) {
             int vvvv = vex.evex_v;
-            int vidx = evex_zmm_acquire(dyn, ninst, vvvv, &pin, 1, 0);
+            int vidx = simd_acquire_zmm(dyn, ninst, vvvv, &pin, 1, 0);
             int vtbl = 0;
             addr = evex_rv64_get_src2(dyn, addr, ninst, vex, nextop, vlen, esz, (esz >= 4), 2, &pin, &vtbl);
             evex_rv64_set_vl(dyn, ninst, nelem, sew);
@@ -1376,17 +1308,17 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         int rm  = (nextop & 7) + (vex.rex.b << 3) + (vex.rex.x << 4);
         int dst_z = is_comp ? rm : reg;
         int src_z = is_comp ? reg : rm;
-        int vsrc = evex_zmm_acquire(dyn, ninst, src_z, &pin, 1, 0);
+        int vsrc = simd_acquire_zmm(dyn, ninst, src_z, &pin, 1, 0);
         if (!vex.evex_aaa) {
             evex_rv64_commit_vl(dyn, ninst, dst_z, vsrc, vlen, esz, 0, 0, &pin);
         } else if (is_comp) {
+            int vdst = simd_acquire_zmm(dyn, ninst, dst_z, &pin, !vex.evex_z, 1);
             evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
             evex_rv64_set_vl(dyn, ninst, nelem, sew);
             VCOMPRESS_VM(3, vsrc, 0);
             VCPOP_M(x5, 0, VECTOR_UNMASKED);
             VID_V(1, VECTOR_UNMASKED);
             VMSLTU_VX(0, 1, x5, VECTOR_UNMASKED);
-            int vdst = evex_zmm_acquire(dyn, ninst, dst_z, &pin, vex.evex_z ? 0 : 1, 1);
             if (vlen == 64) {
                 evex_rv64_set_vl(dyn, ninst, nelem, sew);
                 if (vex.evex_z) VMV_V_I(vdst, 0);
@@ -1429,7 +1361,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             INST_NAME(is_scatter ? "EVEX VSCATTER" : "EVEX VGATHER");
             evex_zmm_cache_enter(dyn, ninst);
             // Flush and invalidate cached ZMMs before gather/scatter writes x64emu_t directly.
-            evex_zmm_flush(dyn, ninst, 0);
+            fpu_purgecache(dyn, ninst, 0, x1, x2, x3);
             addr++;
             nextop = F8;
             int mod = nextop >> 6;
@@ -1495,7 +1427,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             evex_rv64_exit_to_interpreter(dyn, ip, ninst);
 
             MARKi(2);
-            dyn->evex_vl_cfg = -1;
+            dyn->rvv.bits = 0;
             // Commit masked kreg before memory op so a page fault on lane 0 sees exact kreg
             SD(x5, x4, 0);
             evex_rv64_raw_load_zmm(dyn, ninst, reg, 4, 5);
@@ -1521,7 +1453,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             B_MARK4_nocond;
 
             MARKi(1);
-            dyn->evex_vl_cfg = -1;
+            dyn->rvv.bits = 0;
             // Empty mask: still zero upper bytes of dst for gather
             if (!is_scatter) {
                 int written_bytes = nelem * val_sz;
@@ -1536,7 +1468,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             }
 
             MARK4;
-            dyn->evex_vl_cfg = -1;
+            dyn->rvv.bits = 0;
             // Clear kreg[aaa] = 0 upon completion
             SD(xZR, x4, 0);
             dyn->vector_eew = VECTOR_SEWNA;

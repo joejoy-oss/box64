@@ -220,6 +220,7 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 // Prefer RVV and otherwise interpret this instruction inline.
                 vex_t evex = {0};
                 uintptr_t evex_next = 0;
+                dyn->evex_written = 0;
                 if (FillVEXFromEVEX(&evex, rex, PK(0), PK(1), PK(2))) {
                     if (cpuext.vector && cpuext.vlen >= 64)
                         evex_next = dynarec64_EVEX(dyn, addr + 3, ip, ninst, evex, ok, need_epilog);
@@ -228,20 +229,8 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 }
                 if (evex_next) {
                     addr = evex_next;
-                    if (dyn->evex_zmm_active) {
-                        int invalidate = BOX64ENV(dynarec_test) || BOX64ENV(dynarec_trace) ||
-                            box64_is32bits || BOX64ENV(avx) != 2 || !(BOX64ENV(avx512) & 1);
-#if STEP > 0
-                        // The decode pass has not populated size or successors yet.
-                        invalidate |= ninst + 1 >= dyn->size ||
-                            dyn->insts[ninst + 1].pred_sz != 1 || dyn->insts[ninst + 1].pred[0] != ninst;
-#endif
-                        if (invalidate) evex_zmm_flush(dyn, ninst, 0);
-                        else evex_zmm_publish(dyn, ninst);
-                    }
+                    evex_zmm_publish(dyn, ninst);
                 } else {
-                    if (dyn->evex_zmm_active)
-                        evex_zmm_flush(dyn, ninst, 0);
                     DEFAULT;
                 }
             }

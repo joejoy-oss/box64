@@ -30,8 +30,9 @@
 static void simd_record_read(dynarec_rv64_t* dyn, int ninst, int a, unsigned regions)
 {
 #if STEP == 0
-    if (ninst >= 0 && ninst < dyn->size) {
+    if (a < 16 && ninst >= 0 && ninst < dyn->size) {
         dyn->simd_used = 1;
+        regions &= SIMD_YMM;
         dyn->insts[ninst].simd_read |= (uint64_t)regions << (a * 4);
     }
 #endif
@@ -40,8 +41,9 @@ static void simd_record_read(dynarec_rv64_t* dyn, int ninst, int a, unsigned reg
 static void simd_record_write(dynarec_rv64_t* dyn, int ninst, int a, unsigned regions)
 {
 #if STEP == 0
-    if (ninst >= 0 && ninst < dyn->size) {
+    if (a < 16 && ninst >= 0 && ninst < dyn->size) {
         dyn->simd_used = 1;
+        regions &= SIMD_YMM;
         uint64_t bits = (uint64_t)regions << (a * 4);
         dyn->insts[ninst].simd_defs |= bits;
         dyn->insts[ninst].simd_zero_kill |= bits;
@@ -74,10 +76,10 @@ void simd_snapshot(dynarec_rv64_t* dyn, int a)
 {
     simd_save_entry(&dyn->e, a);
     const sse_cache_t* s = &dyn->e.ssecache[a];
-    if (s->v == -1 || dyn->e.olds[a].v) return;
+    if (s->v == -1) return;
     int idx = EXTIDX(s->reg);
-    if (dyn->e.news & (1u << idx)) return;
-    dyn->e.olds[a] = dyn->e.extcache[idx];
+    if (dyn->e.olds[idx].v || (dyn->e.news & (1u << idx))) return;
+    dyn->e.olds[idx] = dyn->e.extcache[idx];
 }
 
 int simd_get_fp_reg(dynarec_rv64_t* dyn, int ninst, int s1, int a, int single)
@@ -179,10 +181,11 @@ void simd_forget_fp_reg(dynarec_rv64_t* dyn, int ninst, int s1, int a)
 static void simd_check(const dynarec_rv64_t* dyn, int a)
 {
     const simd_cache_t* c = &dyn->e.simd[a];
-    assert(!((c->valid | c->zero | c->dirty) & ~SIMD_YMM));
+    assert(!((c->valid | c->zero | c->dirty) & ~SIMD_ZMM));
     assert(!(c->dirty & ~(c->valid | c->zero)));
     assert(!c->valid || (dyn->e.ssecache[a].v != -1 && dyn->e.ssecache[a].vector));
     assert(cpuext.vlen >= 32 || !(c->valid & SIMD_HI128));
+    assert(cpuext.vlen >= 64 || !(c->valid & SIMD_HI256));
 }
 
 static unsigned simd_regions(unsigned bytes)
@@ -234,13 +237,9 @@ static int simd_memory_sew(const dynarec_rv64_t* dyn, unsigned bytes)
     return -1;
 }
 
-void simd_materialize(dynarec_rv64_t* dyn, int ninst, int s1, int a, unsigned regions)
+static void simd_materialize_ymm(dynarec_rv64_t* dyn, int ninst, int s1, int a, unsigned missing)
 {
-    simd_record_read(dyn, ninst, a, regions);
-    simd_cache_t* c = &dyn->e.simd[a];
-    unsigned missing = regions & ~c->valid;
-    if (!missing) return;
-    simd_snapshot(dyn, a);
+    const simd_cache_t* c = &dyn->e.simd[a];
     int reg = dyn->e.ssecache[a].reg;
     unsigned memory = missing & ~c->zero;
     if (!cpuext.xtheadvector && memory == missing && (missing == SIMD_YMM || missing == SIMD_HI128)) {
@@ -263,16 +262,12 @@ void simd_materialize(dynarec_rv64_t* dyn, int ninst, int s1, int a, unsigned re
         if (memory_sew >= 0) {
             ADDI(s1, xEmu, XMMOFF(a));
             VLE_V(reg, s1, memory_sew, VECTOR_UNMASKED, VECTOR_NFIELD1);
-            c->valid |= missing;
-            simd_check(dyn, a);
             return;
         }
         if (simd_can_mask_e32(dyn, bytes) && dyn->rvv.vl != bytes / 4) {
             simd_mask(dyn, ninst, s1, missing, bytes);
             ADDI(s1, xEmu, XMMOFF(a));
             VLE32_V(reg, s1, VECTOR_MASKED, VECTOR_NFIELD1);
-            c->valid |= missing;
-            simd_check(dyn, a);
             return;
         }
         int sew = bytes == 4 ? VECTOR_SEW32 : bytes == 8   ? VECTOR_SEW64
@@ -297,6 +292,52 @@ void simd_materialize(dynarec_rv64_t* dyn, int ninst, int s1, int a, unsigned re
         if (missing & c->zero) {
             simd_mask(dyn, ninst, s1, missing & c->zero, bytes);
             VMERGE_VIM(reg, reg, 0);
+        }
+    }
+}
+
+static void simd_zmm_address(dynarec_rv64_t* dyn, int ninst, int s1, int a)
+{
+    size_t offset = a < 16 ? offsetof(x64emu_t, zmm_hi) + a * 32
+                           : offsetof(x64emu_t, zmm_ext) + (a - 16) * 64;
+    MOV64x(s1, offset);
+    ADD(s1, xEmu, s1);
+}
+
+void simd_materialize(dynarec_rv64_t* dyn, int ninst, int s1, int a, unsigned regions)
+{
+    simd_record_read(dyn, ninst, a, regions);
+    simd_cache_t* c = &dyn->e.simd[a];
+    unsigned missing = regions & ~c->valid;
+    if (!missing) return;
+    simd_snapshot(dyn, a);
+    int reg = dyn->e.ssecache[a].reg;
+    if (a >= 16) {
+        assert(missing == SIMD_ZMM && !c->zero);
+        rvv_set_config(dyn, ninst, s1, VECTOR_SEW64, VECTOR_LMUL1, 8);
+        simd_zmm_address(dyn, ninst, s1, a);
+        VLE64_V(reg, s1, VECTOR_UNMASKED, 0);
+    } else {
+        if (missing == SIMD_ZMM && !c->zero) {
+            rvv_set_config(dyn, ninst, s1, VECTOR_SEW64, VECTOR_LMUL1, 4);
+            ADDI(s1, xEmu, XMMOFF(a));
+            VLE64_V(reg, s1, VECTOR_UNMASKED, 0);
+        } else if (missing & SIMD_YMM) {
+            simd_materialize_ymm(dyn, ninst, s1, a, missing & SIMD_YMM);
+        }
+        if (missing & SIMD_HI256) {
+            int upper = vpu_get_scratch(dyn);
+            if (c->zero & SIMD_HI256) {
+                rvv_set_config(dyn, ninst, s1, VECTOR_SEW64, VECTOR_LMUL1, 4);
+                VMV_V_I(upper, 0);
+            } else {
+                rvv_set_config(dyn, ninst, s1, VECTOR_SEW64, VECTOR_LMUL1, 4);
+                simd_zmm_address(dyn, ninst, s1, a);
+                VLE64_V(upper, s1, VECTOR_UNMASKED, 0);
+            }
+            rvv_set_config(dyn, ninst, s1, VECTOR_SEW64, VECTOR_LMUL1, 8);
+            VSLIDEUP_VI(reg, upper, 4, VECTOR_UNMASKED);
+            dyn->e.vpu_scratch &= ~(1u << upper);
         }
     }
     c->valid |= missing;
@@ -873,7 +914,7 @@ void simd_commit(dynarec_rv64_t* dyn, int ninst, int a, unsigned written, unsign
     c->dirty |= written | zero;
     simd_check(dyn, a);
 #if STEP == 0
-    if (ninst >= 0 && ninst < dyn->size) dyn->insts[ninst].simd_zero_gen |= (uint64_t)zero << (a * 4);
+    if (a < 16 && ninst >= 0 && ninst < dyn->size) dyn->insts[ninst].simd_zero_gen |= (uint64_t)(zero & SIMD_YMM) << (a * 4);
 #endif
 }
 
@@ -882,6 +923,40 @@ void simd_flush(dynarec_rv64_t* dyn, int ninst, int s1, int a, unsigned regions,
     simd_cache_t* c = &dyn->e.simd[a];
     unsigned dirty = c->dirty & regions;
     unsigned zeros = dirty & c->zero;
+    unsigned stored = dirty & ~zeros;
+    assert(!(stored & ~c->valid));
+    if (a >= 16 && dirty) {
+        assert(stored == SIMD_ZMM);
+        rvv_set_config(dyn, ninst, s1, VECTOR_SEW64, VECTOR_LMUL1, 8);
+        simd_zmm_address(dyn, ninst, s1, a);
+        VSE64_V(dyn->e.ssecache[a].reg, s1, VECTOR_UNMASKED, 0);
+        if (clean) {
+            simd_snapshot(dyn, a);
+            c->dirty &= ~regions;
+        }
+        return;
+    }
+    if (zeros & SIMD_HI256) {
+        simd_zmm_address(dyn, ninst, s1, a);
+        for (int off = 0; off < 32; off += 8) SD(xZR, s1, off);
+    }
+    if (stored & SIMD_HI256) {
+        int reg = dyn->e.ssecache[a].reg;
+        if (stored == SIMD_ZMM) {
+            rvv_set_config(dyn, ninst, s1, VECTOR_SEW64, VECTOR_LMUL1, 4);
+            ADDI(s1, xEmu, XMMOFF(a));
+            VSE64_V(reg, s1, VECTOR_UNMASKED, 0);
+            stored = SIMD_HI256;
+        }
+        int upper = vpu_get_scratch(dyn);
+        rvv_set_config(dyn, ninst, s1, VECTOR_SEW64, VECTOR_LMUL1, 8);
+        VSLIDEDOWN_VI(upper, reg, 4, VECTOR_UNMASKED);
+        rvv_set_config(dyn, ninst, s1, VECTOR_SEW64, VECTOR_LMUL1, 4);
+        simd_zmm_address(dyn, ninst, s1, a);
+        VSE64_V(upper, s1, VECTOR_UNMASKED, 0);
+        dyn->e.vpu_scratch &= ~(1u << upper);
+        stored &= ~SIMD_HI256;
+    }
     for (int r = 0; r < 4; ++r) {
         if (!(zeros & (1u << r))) continue;
         int offset = r == 0 ? XMMOFF(a) : r == 1 ? XMMOFF(a) + 4 : r == 2 ? XMMOFF(a) + 8 : YMMOFF(a);
@@ -892,8 +967,6 @@ void simd_flush(dynarec_rv64_t* dyn, int ninst, int s1, int a, unsigned regions,
         }
         if (r == 3) { SD(xZR, xEmu, offset + 8); }
     }
-    unsigned stored = dirty & ~zeros;
-    assert(!(stored & ~c->valid));
     if (stored) {
         int reg = dyn->e.ssecache[a].reg;
         if (stored == SIMD_YMM && !cpuext.xtheadvector) {
@@ -959,11 +1032,70 @@ int simd_get_reg_empty(dynarec_rv64_t* dyn, int ninst, int s1, int a)
 void simd_forget_reg(dynarec_rv64_t* dyn, int ninst, int s1, int a)
 {
     simd_snapshot(dyn, a);
-    simd_flush(dyn, ninst, s1, a, SIMD_YMM, 1);
+    simd_flush(dyn, ninst, s1, a, SIMD_ZMM, 1);
     dyn->e.simd[a] = (simd_cache_t) { 0 };
     if (dyn->e.ssecache[a].v != -1) {
         extcache_free_reg(dyn, dyn->e.ssecache[a].reg);
         dyn->e.ssecache[a].v = -1;
+    }
+}
+
+// Low guest registers retain their existing v16-v31 mapping. The high bank
+// borrows the shared extcache slots for v8-v15 in an EVEX run.
+int simd_acquire_zmm(dynarec_rv64_t* dyn, int ninst, int a, uint32_t* pins, int read, int write)
+{
+    int reg;
+    if (a < 16) {
+        reg = simd_allocate(dyn, ninst, x7, a);
+    } else if (dyn->e.ssecache[a].v != -1) {
+        reg = dyn->e.ssecache[a].reg;
+    } else {
+        int slot = -1;
+        for (int i = EMM0; i < EMM0 + 8; ++i) {
+            if (!dyn->e.extcache[i].v) { slot = i; break; }
+        }
+        if (slot < 0) {
+            for (int i = 0; i < 8; ++i) {
+                int idx = EMM0 + ((a + i) & 7);
+                if (*pins & (1u << EXTREG(idx))) continue;
+                if (dyn->e.extcache[idx].t != EXT_CACHE_SIMD) continue;
+                slot = idx;
+                simd_forget_reg(dyn, ninst, x7, dyn->e.extcache[idx].n);
+                break;
+            }
+        }
+        assert(slot >= 0);
+        reg = EXTREG(slot);
+        simd_snapshot(dyn, a);
+        dyn->e.extcache[slot].t = EXT_CACHE_SIMD;
+        dyn->e.extcache[slot].n = a;
+        dyn->e.news |= 1u << slot;
+        dyn->e.fpuused[slot] = 1;
+        dyn->e.ssecache[a].v = 0;
+        dyn->e.ssecache[a].reg = reg;
+        dyn->e.ssecache[a].vector = 1;
+    }
+    if (read) simd_materialize(dyn, ninst, x7, a, SIMD_ZMM);
+    if (write) {
+        simd_commit(dyn, ninst, a, SIMD_ZMM, 0);
+        dyn->evex_written |= 1u << a;
+    }
+    *pins |= 1u << reg;
+    return reg;
+}
+
+void simd_forget_high_zmms(dynarec_rv64_t* dyn, int ninst, int s1)
+{
+    for (int i = EMM0; i < EMM0 + 8; ++i)
+        if (dyn->e.extcache[i].t == EXT_CACHE_SIMD) simd_forget_reg(dyn, ninst, s1, dyn->e.extcache[i].n);
+}
+
+void simd_forget_zmms(dynarec_rv64_t* dyn, int ninst, int s1)
+{
+    simd_forget_high_zmms(dyn, ninst, s1);
+    for (int a = 0; a < 16; ++a) {
+        const simd_cache_t* c = &dyn->e.simd[a];
+        if ((c->valid | c->zero | c->dirty) & SIMD_HI256) simd_forget_reg(dyn, ninst, s1, a);
     }
 }
 
@@ -986,6 +1118,8 @@ static unsigned simd_flush_zero_uppers(dynarec_rv64_t* dyn, int ninst, int s1, i
         if (dyn->e.simd[a].dirty & dyn->e.simd[a].zero & SIMD_HI128) zeros |= 1u << a;
 
     unsigned used = dyn->e.vpu_scratch;
+    for (int i = EMM0; i < EMM0 + 8; ++i)
+        if (dyn->e.extcache[i].t == EXT_CACHE_SIMD) used |= 1u << EXTREG(i);
     for (int a = 0; a < 8; ++a)
         if (dyn->e.mmxcache[a].v != -1 && dyn->e.mmxcache[a].vector) used |= 1u << dyn->e.mmxcache[a].reg;
 
@@ -1024,6 +1158,11 @@ static unsigned simd_flush_zero_uppers(dynarec_rv64_t* dyn, int ninst, int s1, i
 
 void simd_purge(dynarec_rv64_t* dyn, int ninst, int next, int s1, int s2)
 {
+    if (next) {
+        for (int a = 16; a < 32; ++a) simd_flush(dyn, ninst, s1, a, SIMD_ZMM, 0);
+    } else {
+        simd_forget_high_zmms(dyn, ninst, s1);
+    }
     unsigned flushed = simd_flush_zero_uppers(dyn, ninst, s1, s2);
     for (int a = 0; a < 16; ++a) {
         if (dyn->e.ssecache[a].v != -1 && !dyn->e.ssecache[a].vector) {
@@ -1033,7 +1172,7 @@ void simd_purge(dynarec_rv64_t* dyn, int ninst, int next, int s1, int s2)
                 FSD(dyn->e.ssecache[a].reg, xEmu, XMMOFF(a));
             }
         }
-        simd_flush(dyn, ninst, s1, a, flushed & (1u << a) ? SIMD_XMM : SIMD_YMM, !next);
+        simd_flush(dyn, ninst, s1, a, flushed & (1u << a) ? SIMD_ZMM & ~SIMD_HI128 : SIMD_ZMM, !next);
         if (!next) {
             simd_snapshot(dyn, a);
             if (dyn->e.ssecache[a].v != -1) extcache_free_reg(dyn, dyn->e.ssecache[a].reg);
@@ -1054,7 +1193,7 @@ void simd_reflect_fp_reg(dynarec_rv64_t* dyn, int ninst, int s1, int a)
             FSD(dyn->e.ssecache[a].reg, xEmu, XMMOFF(a));
         }
     }
-    simd_flush(dyn, ninst, s1, a, SIMD_YMM, 0);
+    simd_flush(dyn, ninst, s1, a, SIMD_ZMM, 0);
 }
 
 static void simd_discard(dynarec_rv64_t* dyn, int a, unsigned regions)
@@ -1070,6 +1209,11 @@ static void simd_discard(dynarec_rv64_t* dyn, int a, unsigned regions)
         dyn->e.ssecache[a].v = -1;
     }
     simd_check(dyn, a);
+}
+
+void simd_discard_zmm_upper(dynarec_rv64_t* dyn, int a)
+{
+    simd_discard(dyn, a, SIMD_HI256);
 }
 
 void simd_prepare_entry(dynarec_rv64_t* dyn, int entry, int emit)
@@ -1137,6 +1281,7 @@ void simd_prepare_entry(dynarec_rv64_t* dyn, int entry, int emit)
 
 void simd_transform(dynarec_rv64_t* dyn, int ninst, int s1, const extcache_t* target)
 {
+    simd_forget_high_zmms(dyn, ninst, s1);
     for (int a = 0; a < 16; ++a) {
         const sse_cache_t* dst = &target->ssecache[a];
         const simd_cache_t* want = &target->simd[a];
@@ -1147,7 +1292,7 @@ void simd_transform(dynarec_rv64_t* dyn, int ninst, int s1, const extcache_t* ta
         assert(!(want->zero & ~(dyn->e.simd[a].zero | proven)));
         if (dst->v != -1 && dst->vector) {
             simd_allocate(dyn, ninst, s1, a);
-            simd_flush(dyn, ninst, s1, a, SIMD_YMM & ~want->dirty, 1);
+            simd_flush(dyn, ninst, s1, a, SIMD_ZMM & ~want->dirty, 1);
             simd_materialize(dyn, ninst, s1, a, want->valid);
         } else {
             if (src->v != -1 && src->vector)

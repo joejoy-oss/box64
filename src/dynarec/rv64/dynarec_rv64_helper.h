@@ -1915,6 +1915,14 @@
 #define simd_get_reg_empty       STEPNAME(simd_get_reg_empty)
 #define simd_get                 STEPNAME(simd_get)
 #define simd_access              STEPNAME(simd_access)
+#define simd_acquire_zmm         STEPNAME(simd_acquire_zmm)
+#define simd_forget_high_zmms    STEPNAME(simd_forget_high_zmms)
+#define simd_forget_zmms         STEPNAME(simd_forget_zmms)
+#define simd_discard_zmm_upper   STEPNAME(simd_discard_zmm_upper)
+int simd_acquire_zmm(dynarec_rv64_t* dyn, int ninst, int a, uint32_t* pins, int read, int write);
+void simd_forget_high_zmms(dynarec_rv64_t* dyn, int ninst, int s1);
+void simd_forget_zmms(dynarec_rv64_t* dyn, int ninst, int s1);
+void simd_discard_zmm_upper(dynarec_rv64_t* dyn, int a);
 #define simd_snapshot            STEPNAME(simd_snapshot)
 #define simd_prepare_entry       STEPNAME(simd_prepare_entry)
 #define rvv_prepare_branch       STEPNAME(rvv_prepare_branch)
@@ -1970,7 +1978,6 @@ void simd_flush_upper(dynarec_rv64_t* dyn, int ninst, int s1, int a);
 #define fpu_reset_cache     STEPNAME(fpu_reset_cache)
 #define fpu_propagate_stack STEPNAME(fpu_propagate_stack)
 #define fpu_purgecache      STEPNAME(fpu_purgecache)
-#define evex_zmm_flush      STEPNAME(evex_zmm_flush)
 #define fpu_exitcache       STEPNAME(fpu_exitcache)
 #define fpu_needpurgecache  STEPNAME(fpu_needpurgecache)
 #define mmx_purgecache      STEPNAME(mmx_purgecache)
@@ -2263,7 +2270,6 @@ void fpu_reset_cache(dynarec_rv64_t* dyn, int ninst, int reset_n);
 void fpu_propagate_stack(dynarec_rv64_t* dyn, int ninst);
 // purge the FPU cache (needs 3 scratch registers)
 void fpu_purgecache(dynarec_rv64_t* dyn, int ninst, int next, int s1, int s2, int s3);
-void evex_zmm_flush(dynarec_rv64_t* dyn, int ninst, int next);
 void fpu_exitcache(dynarec_rv64_t* dyn, int ninst, int s1, int s2, int s3);
 // check if the fpu cache need to be purged
 int fpu_needpurgecache(dynarec_rv64_t* dyn, int ninst);

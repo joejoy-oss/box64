@@ -28,7 +28,7 @@ typedef union ext_cache_s {
     int16_t v;
     struct {
         uint16_t t : 4; // reg type
-        uint16_t n : 4; // reg number
+        uint16_t n : 5; // guest register number
     };
 } ext_cache_t;
 
@@ -56,9 +56,11 @@ enum {
     SIMD_HI32 = 2,  // [63:32]
     SIMD_HI64 = 4,  // [127:64]
     SIMD_HI128 = 8, // [255:128]
+    SIMD_HI256 = 16, // [511:256]
     SIMD_LO64 = SIMD_LO32 | SIMD_HI32,
     SIMD_XMM = SIMD_LO64 | SIMD_HI64,
     SIMD_YMM = SIMD_XMM | SIMD_HI128,
+    SIMD_ZMM = SIMD_YMM | SIMD_HI256,
 };
 
 typedef struct simd_cache_s {
@@ -87,9 +89,9 @@ typedef struct extcache_s {
     int8_t              x87reg[8];      // reg used for x87cache entry
     int16_t             tags;           // similar to fpu_tags
     mmx_cache_t         mmxcache[8];    // cache status for the 8 MMX registers
-    simd_cache_t        simd[16], simd_old[16];
-    uint16_t            simd_saved;
-    sse_cache_t         ssecache[16];   // cache status for the 16 SSE(2) registers
+    simd_cache_t        simd[32], simd_old[32];
+    uint32_t            simd_saved;
+    sse_cache_t         ssecache[32];   // XMM/YMM/ZMM guest mapping
     int8_t              fpuused[32];    // all double reg from fpu, used by x87, mmx, sse and avx
     int8_t              x87stack;       // cache stack counter
     int8_t              mmxcount;       // number of mmx register used (not both mmx and x87 at the same time)
@@ -234,12 +236,7 @@ typedef struct dynarec_rv64_s {
     void*               gdbjit_block;
     uint32_t            need_x87check; // x87 low precision check
     int                 x87round_active; // temporary x87 rounding mode is active across helper calls
-    // Cross-instruction in-block EVEX ZMM register cache (v16..v27, VLEN=512 LMUL=1)
-    int8_t              evex_zmm_slot[12];  // cached ZMM index (0..31) or -1
-    uint8_t             evex_zmm_dirty[12]; // dirty bit per slot
-    uint8_t             evex_zmm_age[12];   // LRU counter per slot
-    uint8_t             evex_zmm_active;    // non-zero if cache initialized/in use
-    int16_t             evex_vl_cfg;        // cached (vl<<4)|sew across consecutive EVEX ops, or -1
+    uint32_t            evex_written; // destinations to publish at the end of the EVEX instruction
     uint32_t            need_dump;     // need to dump the block
     int                 need_reloc; // does the dynablock need relocations
     int                 reloc_size;

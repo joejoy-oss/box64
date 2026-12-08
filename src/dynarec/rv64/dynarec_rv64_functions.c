@@ -44,7 +44,10 @@ static int rvv_scratch_group_width(int lmul)
 static int rvv_scratch_free(const dynarec_rv64_t* dyn, int base, int width)
 {
     uint16_t group = (uint16_t)(((1u << width) - 1) << base);
-    return !(dyn->e.vpu_scratch & group);
+    if (dyn->e.vpu_scratch & group) return 0;
+    for (int reg = base < 8 ? 8 : base; reg < base + width; ++reg)
+        if (dyn->e.extcache[EXTIDX(reg)].t == EXT_CACHE_SIMD) return 0;
+    return 1;
 }
 
 static int rvv_reserve_scratch(dynarec_rv64_t* dyn, int base, int width)
@@ -130,8 +133,6 @@ static void fpu_reset_reg_extcache(dynarec_rv64_t* dyn, extcache_t* e)
 void fpu_reset_reg(dynarec_rv64_t* dyn)
 {
     fpu_reset_reg_extcache(dyn, &dyn->e);
-    dyn->evex_zmm_active = 0;
-    dyn->evex_vl_cfg = -1;
 }
 
 int extcache_no_i64(dynarec_rv64_t* dyn, int ninst, int st, int a)
@@ -423,7 +424,7 @@ int rvv_needs_transform(dynarec_rv64_t* dyn, int ninst)
 
 void extcacheUnwind(extcache_t* cache)
 {
-    for (int a = 0; a < 16; ++a)
+    for (int a = 0; a < 32; ++a)
         if (cache->simd_saved & (1u << a)) cache->simd[a] = cache->simd_old[a];
     cache->simd_saved = 0;
     if (!cache->swapped && !cache->news && !cache->stack_push && !cache->stack_pop) {
@@ -517,9 +518,8 @@ void extcacheUnwind(extcache_t* cache)
         cache->x87cache[i] = -1;
         cache->mmxcache[i].v = -1;
         cache->x87reg[i] = 0;
-        cache->ssecache[i * 2].v = -1;
-        cache->ssecache[i * 2 + 1].v = -1;
     }
+    for (int a = 0; a < 32; ++a) cache->ssecache[a].v = -1;
     int x87reg = 0;
     for (int i = 0; i < 32; ++i) {
         if (cache->extcache[i].v) {
@@ -832,7 +832,7 @@ static void sse_reset(extcache_t* e)
 {
     memset(e->simd, 0, sizeof(e->simd));
     e->simd_saved = 0;
-    for (int i = 0; i < 16; ++i)
+    for (int i = 0; i < 32; ++i)
         e->ssecache[i].v = -1;
 }
 
