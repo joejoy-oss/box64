@@ -1917,10 +1917,12 @@
 #define simd_access              STEPNAME(simd_access)
 #define simd_acquire_zmm         STEPNAME(simd_acquire_zmm)
 #define simd_forget_high_zmms    STEPNAME(simd_forget_high_zmms)
+#define simd_finish_zmms         STEPNAME(simd_finish_zmms)
 #define simd_forget_zmms         STEPNAME(simd_forget_zmms)
 #define simd_discard_zmm_upper   STEPNAME(simd_discard_zmm_upper)
 int simd_acquire_zmm(dynarec_rv64_t* dyn, int ninst, int a, uint32_t* pins, int read, int write);
 void simd_forget_high_zmms(dynarec_rv64_t* dyn, int ninst, int s1);
+void simd_finish_zmms(dynarec_rv64_t* dyn, int ninst);
 void simd_forget_zmms(dynarec_rv64_t* dyn, int ninst, int s1);
 void simd_discard_zmm_upper(dynarec_rv64_t* dyn, int a);
 #define simd_snapshot            STEPNAME(simd_snapshot)

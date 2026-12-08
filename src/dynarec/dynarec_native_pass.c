@@ -362,6 +362,9 @@ uintptr_t native_pass(dynarec_native_t* dyn, uintptr_t addr, int alternate, int 
             addr = dynarec64_00(dyn, addr, ip, ninst, rex, &ok, &need_epilog);
         if(dyn->abort)
             return ip;
+        #ifdef RV64
+        if (BOX64ENV(avx512) & 1) simd_finish_zmms(dyn, ninst);
+        #endif
         #if defined(RV64) && STEP == 2
         dyn->insts[ninst].epilog = dyn->native_size;
         #endif

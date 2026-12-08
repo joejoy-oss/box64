@@ -220,16 +220,17 @@ uintptr_t dynarec64_00_1(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int 
                 // Prefer RVV and otherwise interpret this instruction inline.
                 vex_t evex = {0};
                 uintptr_t evex_next = 0;
-                dyn->evex_written = 0;
                 if (FillVEXFromEVEX(&evex, rex, PK(0), PK(1), PK(2))) {
                     if (cpuext.vector && cpuext.vlen >= 64)
                         evex_next = dynarec64_EVEX(dyn, addr + 3, ip, ninst, evex, ok, need_epilog);
+#if STEP == 0
+                    if (!evex_next) dyn->insts[ninst].zmm_live_in = 0;
+#endif
                     if (!evex_next && !(evex.m == VEX_M_0F && PK(3) == 0x77))
                         evex_next = rv64_interpret_vector(dyn, addr + 3, ip, ninst, evex);
                 }
                 if (evex_next) {
                     addr = evex_next;
-                    evex_zmm_publish(dyn, ninst);
                 } else {
                     DEFAULT;
                 }

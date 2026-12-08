@@ -42,8 +42,10 @@ static int rv64_keeps_zmm_cache(uintptr_t addr, rex_t rex)
         case 0x38 ... 0x3b: // CMP
         case 0x80: case 0x81: case 0x83: // Integer arithmetic with immediate
         case 0x84: case 0x85: // TEST
-        case 0x88 ... 0x8b: // MOV between GPRs
+        case 0x88 ... 0x8a: // MOV between GPRs
             return (PK(1) & 0xc0) == 0xc0;
+        case 0x8b: // A MOV load leaves all vector slots intact until a retry.
+            return 1;
         case 0x8d: // LEA
         case 0x90: // NOP or XCHG
         case 0xb0 ... 0xbf: // MOV immediate
@@ -69,7 +71,12 @@ uintptr_t dynarec64_00(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ni
 
     opcode = PK(0);
     if (BOX64ENV(avx512) & 1) {
-        if (!rv64_keeps_zmm_cache(addr, rex)) simd_forget_zmms(dyn, ninst, x7);
+        int keeps_zmms = rv64_keeps_zmm_cache(addr, rex);
+#if STEP == 0
+        if (keeps_zmms && (opcode == 0x8b || ((opcode == 0x81 || opcode == 0x83) && (PK(1) >> 6) == 3)))
+            dyn->insts[ninst].zmm_live_in = 1;
+#endif
+        if (!keeps_zmms) simd_forget_zmms(dyn, ninst, x7);
         else if (opcode == 0xc4 || opcode == 0xc5 ||
                  (opcode == 0x0f && ((PK(1) >= 0x10 && PK(1) <= 0x17) ||
                                      (PK(1) >= 0x28 && PK(1) <= 0x2f) ||

@@ -125,16 +125,6 @@ static void evex_rv64_raw_store_zmm(dynarec_rv64_t* dyn, int ninst, int n, int v
     }
 }
 
-// Publish the completed instruction while retaining the shared slot.
-static inline void evex_zmm_publish(dynarec_rv64_t* dyn, int ninst)
-{
-    while (dyn->evex_written) {
-        int z = __builtin_ctz(dyn->evex_written);
-        dyn->evex_written &= dyn->evex_written - 1;
-        simd_flush(dyn, ninst, x7, z, SIMD_ZMM, 1);
-    }
-}
-
 static inline void evex_zmm_cache_enter(dynarec_rv64_t* dyn, int ninst)
 {
 #if STEP == 0
@@ -451,9 +441,15 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
     if (vex.evex_aaa && !is_reg_peek && !is_gather_scatter && !packed_zero_load && !scalar_move)
         return 0;
 
-    // Re-acquire per-instruction operands for forms that can fault on guest
-    // memory. No cached host registers are carried into a fault retry.
-    if (!is_reg_peek) simd_forget_zmms(dyn, ninst, x7);
+    // An unmasked unaligned VMOV load faults into v3 before acquiring its
+    // destination. Both the old destination and other live slots survive.
+    int scratch_load = vex.m == VEX_M_0F && !vex.evex_aaa && !vex.evex_b && !vex.evex_v &&
+        ((opcode == 0x6f && (vex.p == VEX_P_F3 || vex.p == VEX_P_F2)) ||
+         (opcode == 0x10 && ((vex.p == VEX_P_NONE && !vex.rex.w) || (vex.p == VEX_P_66 && vex.rex.w))));
+    if (!is_reg_peek && !scratch_load) simd_forget_zmms(dyn, ninst, x7);
+#if STEP == 0
+    dyn->insts[ninst].zmm_live_in = is_reg_peek || scratch_load;
+#endif
 
     rex_t rex = vex.rex;
     (void)rex;

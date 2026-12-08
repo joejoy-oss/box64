@@ -173,6 +173,7 @@ typedef struct instruction_rv64_s {
     uint64_t            simd_kill;  // incoming regions overwritten before their first read
     rvv_config_t        rvv_hint, rvv_entry_config;
     uint8_t             simd_entry, simd_opaque;
+    uint8_t             zmm_live_in; // the instruction can accept unpublished ZMMs
     uint8_t             interpret_inline;
     uint8_t             evex_mxcsr_checked; // outgoing guard is valid after a register-only FP instruction
     rvv_config_t        rvv_entry;
@@ -236,7 +237,6 @@ typedef struct dynarec_rv64_s {
     void*               gdbjit_block;
     uint32_t            need_x87check; // x87 low precision check
     int                 x87round_active; // temporary x87 rounding mode is active across helper calls
-    uint32_t            evex_written; // destinations to publish at the end of the EVEX instruction
     uint32_t            need_dump;     // need to dump the block
     int                 need_reloc; // does the dynablock need relocations
     int                 reloc_size;

@@ -15,7 +15,7 @@ size_t get_size_arch(dynarec_rv64_t* dyn);
 //populate the array
 void* populate_arch(dynarec_rv64_t* dyn, void* p, size_t sz);
 //adjust flags and more
-void adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc);
+int adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc);
 // get if instruction can be regenerated for unaligned access
 int arch_unaligned(dynablock_t* db, uintptr_t x64pc);
 #endif // __DYNAREC_RV_ARCH_H__

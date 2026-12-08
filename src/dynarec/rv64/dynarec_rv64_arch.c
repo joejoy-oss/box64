@@ -363,20 +363,20 @@ void* populate_arch(dynarec_rv64_t* dyn, void* p, size_t sz)
     return p;
 }
 
-void adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
+int adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
 {
     if(!db->arch_size || !db->arch)
-        return;
+        return 0;
     int ninst = getX64AddressInst(db, x64pc);
     dynarec_log(LOG_INFO, "adjust_arch(...), db=%p, x64pc=%p, nints=%d", db, (void*)x64pc, ninst);
     if(ninst<0 || ninst >= db->isize) {
     dynarec_log(LOG_INFO, "\n");
-        return;
+        return 0;
     }
     if(ninst==0) {
     dynarec_log(LOG_INFO, "\n");
         CHECK_FLAGS(emu);
-        return;
+        return 0;
     }
     // look for state at ninst.
     arch_arch_t* arch = db->arch;
@@ -414,10 +414,12 @@ void adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
         dynarec_log(LOG_INFO, " rsp[%d] ", arch->rsp);
         emu->regs[_SP].q[0] += arch->rsp;
     }
+    int live_zmm = 0;
     if (sse || mmx || ymm || zmm) {
         size_t vlenb = 0;
         const void* vframe = get_vframe(p, &vlenb);
         if (zmm) {
+            live_zmm = !vframe;
             dynarec_log(LOG_INFO, " zmm[%x, %s] ", zmm->mask, vframe ? "frame" : "live");
             for (uint32_t mask = zmm->mask; mask; mask &= mask - 1) {
                 int a = __builtin_ctz(mask);
@@ -523,6 +525,7 @@ void adjust_arch(dynablock_t* db, x64emu_t* emu, ucontext_t* p, uintptr_t x64pc)
         }
     }
     dynarec_log(LOG_INFO, "\n");
+    return live_zmm;
 }
 
 int arch_unaligned(dynablock_t* db, uintptr_t x64pc)

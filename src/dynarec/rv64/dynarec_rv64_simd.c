@@ -1076,12 +1076,24 @@ int simd_acquire_zmm(dynarec_rv64_t* dyn, int ninst, int a, uint32_t* pins, int 
         dyn->e.ssecache[a].vector = 1;
     }
     if (read) simd_materialize(dyn, ninst, x7, a, SIMD_ZMM);
-    if (write) {
-        simd_commit(dyn, ninst, a, SIMD_ZMM, 0);
-        dyn->evex_written |= 1u << a;
-    }
+    if (write) simd_commit(dyn, ninst, a, SIMD_ZMM, 0);
     *pins |= 1u << reg;
     return reg;
+}
+
+// Stop a dirty run at the producing instruction. The fault metadata for
+// its successor can then use backing state even if slots are repurposed.
+void simd_finish_zmms(dynarec_rv64_t* dyn, int ninst)
+{
+#if STEP > 0
+    if (ninst + 1 < dyn->size && !BOX64ENV(dynarec_test) && !BOX64ENV(dynarec_trace)) {
+        const instruction_rv64_t* next = &dyn->insts[ninst + 1];
+        if (next->zmm_live_in && !next->simd_entry && !(next->x64.barrier & BARRIER_FLOAT) &&
+            next->pred_sz == 1 && next->pred[0] == ninst) return;
+    }
+#endif
+    for (int a = 0; a < 32; ++a)
+        if (dyn->e.simd[a].dirty & SIMD_HI256) simd_flush(dyn, ninst, x7, a, SIMD_ZMM, 1);
 }
 
 void simd_forget_high_zmms(dynarec_rv64_t* dyn, int ninst, int s1)

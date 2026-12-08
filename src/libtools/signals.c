@@ -350,7 +350,7 @@ void leave_critical_section()
     emu->deferred_signal_processing = 0;
 }
 
-int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, siginfo_t* info, void * ucntx, int* old_code, void* cur_db, uintptr_t x64pc)
+int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, siginfo_t* info, void * ucntx, int* old_code, void* cur_db, uintptr_t x64pc, int restart_after_live_zmm)
 {
     int Locks = unlockMutex();
     int log_minimum = (BOX64ENV(showsegv))?LOG_NONE:LOG_DEBUG;
@@ -658,7 +658,7 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
     if (track_avx512_frame)
         fp_frame_changed = memcmp(avx512_frame_before, xstate, avx512_xstate_size) != 0;
 #endif
-    if(fp_frame_changed || memcmp(sigcontext, &sigcontext_copy, sizeof(x64_ucontext_t))) {
+    if(restart_after_live_zmm || fp_frame_changed || memcmp(sigcontext, &sigcontext_copy, sizeof(x64_ucontext_t))) {
         fpu_xrstor_mask(emu, xstate, 0, xsave_mask);
         emu->df = d_none;
         #if defined(DYNAREC)
@@ -827,14 +827,22 @@ void my_sigactionhandler_oldcode(x64emu_t* emu, int32_t sig, int simple, siginfo
     GO(op2);
     GO(res);
     #undef GO
+    int restart_after_live_zmm = 0;
     #ifdef DYNAREC
     dynablock_t* db = cur_db;
     if(db && ucntx) {
         void * pc =(void*)CONTEXT_PC((ucontext_t*)ucntx);
         copyUCTXreg2Emu(emu, ucntx, db, x64pc);
         adjustregs(emu, pc);
-        if(db && db->arch_size)
+        if (db->arch_size) {
+#if defined(RV64)
+            int live_zmm = ARCH_ADJUST(db, emu, ucntx, x64pc);
+            restart_after_live_zmm = live_zmm && info && info->si_code > 0 &&
+                (sig == X64_SIGSEGV || sig == X64_SIGBUS);
+#else
             ARCH_ADJUST(db, emu, ucntx, x64pc);
+#endif
+        }
     }
     #endif
     CHECK_FLAGS(emu);
@@ -844,7 +852,7 @@ void my_sigactionhandler_oldcode(x64emu_t* emu, int32_t sig, int simple, siginfo
         direct_ret = my_sigactionhandler_oldcode_32(emu, sig, simple, info, ucntx, old_code, cur_db);
     } else
     #endif
-    direct_ret = my_sigactionhandler_oldcode_64(emu, sig, simple, info, ucntx, old_code, cur_db, x64pc);
+    direct_ret = my_sigactionhandler_oldcode_64(emu, sig, simple, info, ucntx, old_code, cur_db, x64pc, restart_after_live_zmm);
     if(direct_ret == 1)
         return;     // the interrupted state was already fully restored (jump / dynablock mirror)
     if(direct_ret == SIGCTX_APPLIED) {
