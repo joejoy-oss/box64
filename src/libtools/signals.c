@@ -363,7 +363,7 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
         if (fnc == 1 || host_sig == SIGCHLD || host_sig == SIGURG || host_sig == SIGWINCH || host_sig == SIGCONT) {
             // SIG_IGN, or a signal which default action is to ignore
             relockMutex(Locks);
-            return 1;
+            return 1 | SIGCTX_RESUME_NATIVE;
         }
         printf_log(LOG_NONE, "%04d|Warning, calling Signal %d function handler SIG_DFL\n", GetTID(), sig);
         printf_log(LOG_NONE, "Unhandled signal caught, dying with the signal\n");
@@ -658,7 +658,8 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
     if (track_avx512_frame)
         fp_frame_changed = memcmp(avx512_frame_before, xstate, avx512_xstate_size) != 0;
 #endif
-    if(restart_vector_fault || fp_frame_changed || memcmp(sigcontext, &sigcontext_copy, sizeof(x64_ucontext_t))) {
+    int frame_changed = fp_frame_changed || memcmp(sigcontext, &sigcontext_copy, sizeof(x64_ucontext_t));
+    if(restart_vector_fault || frame_changed) {
         fpu_xrstor_mask(emu, xstate, 0, xsave_mask);
         emu->df = d_none;
         #if defined(DYNAREC)
@@ -778,7 +779,7 @@ int my_sigactionhandler_oldcode_64(x64emu_t* emu, int32_t sig, int simple, sigin
         context_applied = 0;
     }
     relockMutex(Locks);
-    return context_applied;
+    return context_applied | ((frame_changed || restart_vector_fault) ? 0 : SIGCTX_RESUME_NATIVE);
 }
 
 void my_sigactionhandler_oldcode(x64emu_t* emu, int32_t sig, int simple, siginfo_t* info, void * ucntx, int* old_code, void* cur_db, uintptr_t x64pc)
@@ -827,6 +828,11 @@ void my_sigactionhandler_oldcode(x64emu_t* emu, int32_t sig, int simple, siginfo
     GO(op2);
     GO(res);
     #undef GO
+#if defined(RV64) && defined(DYNAREC)
+    // Each signal invocation owns the backing storage it may need on native resume.
+    uint64_t old_zmm_hi[16][4], old_zmm_ext[16][8];
+    int saved_zmm = 0;
+#endif
     int restart_vector_fault = 0;
     #ifdef DYNAREC
     dynablock_t* db = cur_db;
@@ -836,6 +842,11 @@ void my_sigactionhandler_oldcode(x64emu_t* emu, int32_t sig, int simple, siginfo
         adjustregs(emu, pc);
         if (db->arch_size) {
 #if defined(RV64)
+            saved_zmm = !box64_is32bits && BOX64ENV(avx) == 2 && (BOX64ENV(avx512) & 1);
+            if (saved_zmm) {
+                memcpy(old_zmm_hi, emu->zmm_hi, sizeof(old_zmm_hi));
+                memcpy(old_zmm_ext, emu->zmm_ext, sizeof(old_zmm_ext));
+            }
             int retry = ARCH_ADJUST(db, emu, ucntx, x64pc);
             restart_vector_fault = retry && info && info->si_code > 0 &&
                 (sig == X64_SIGSEGV || sig == X64_SIGBUS);
@@ -853,6 +864,14 @@ void my_sigactionhandler_oldcode(x64emu_t* emu, int32_t sig, int simple, siginfo
     } else
     #endif
     direct_ret = my_sigactionhandler_oldcode_64(emu, sig, simple, info, ucntx, old_code, cur_db, x64pc, restart_vector_fault);
+#if defined(RV64) && defined(DYNAREC)
+    if (saved_zmm && (direct_ret & SIGCTX_RESUME_NATIVE)) {
+        memcpy(emu->ymm256, old_ymm256, sizeof(old_ymm256));
+        memcpy(emu->zmm_hi, old_zmm_hi, sizeof(old_zmm_hi));
+        memcpy(emu->zmm_ext, old_zmm_ext, sizeof(old_zmm_ext));
+    }
+#endif
+    direct_ret &= ~SIGCTX_RESUME_NATIVE;
     if(direct_ret == 1)
         return;     // the interrupted state was already fully restored (jump / dynablock mirror)
     if(direct_ret == SIGCTX_APPLIED) {
@@ -894,7 +913,10 @@ void my_sigactionhandler_oldcode(x64emu_t* emu, int32_t sig, int simple, siginfo
     GO(op2);
     GO(res);
     #undef GO
-    memcpy(emu->ymm256, old_ymm256, sizeof(old_ymm256));
+#if defined(RV64) && defined(DYNAREC)
+    if (!saved_zmm)  // otherwise the native-resume decision above covers all ZMM slices
+#endif
+        memcpy(emu->ymm256, old_ymm256, sizeof(old_ymm256));
     memcpy(emu->mmx, old_mmx, sizeof(old_mmx));
     memcpy(emu->x87, old_x87, sizeof(old_x87));
     memcpy(emu->segs, old_segs, sizeof(old_segs));

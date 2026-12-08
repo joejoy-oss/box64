@@ -93,6 +93,8 @@ void cancel_deferred_signal_processing(x64emu_t* emu);
  *                      handler edits included; the caller must only restore the scratch state a
  *                      guest ucontext cannot express (df/op1/op2/res, segs_offs) */
 #define SIGCTX_APPLIED 2
+/* The 64-bit handler adds this flag on an unchanged return to the interrupted site. */
+#define SIGCTX_RESUME_NATIVE 4
 
 void init_signal_helper(box64context_t* context);
 void fini_signal_helper(void);
