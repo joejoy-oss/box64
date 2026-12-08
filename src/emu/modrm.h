@@ -14,11 +14,14 @@
 #define PARITY(x)   (((emu->x64emu_parity_tab[(x) / 32] >> ((x) % 32)) & 1) == 0)
 
 #ifdef DYNAREC
-#define STEP  if(step && !ACCESS_FLAG(F_TF)) return 0; else if((emu->old_ip>>12)!=(addr>>12)) CheckExec(emu, addr); 
+#define STEP(mode, stepping) if((mode) != RUN_SINGLE_INSTRUCTION) { \
+    if((stepping) && !ACCESS_FLAG(F_TF)) return 0; \
+    else if((emu->old_ip>>12)!=(addr>>12)) CheckExec(emu, addr); \
+}
 #define STEP2 if(step && !ACCESS_FLAG(F_TF)) {R_RIP = addr; return 0;} else if((emu->old_ip>>12)!=(addr>>12)) CheckExec(emu, addr); 
 #define STEP3 if(*step) (*step)++; else if((emu->old_ip>>12)!=(addr>>12)) CheckExec(emu, addr); 
 #else
-#define STEP
+#define STEP(mode, stepping)
 #define STEP2
 #define STEP3
 #endif

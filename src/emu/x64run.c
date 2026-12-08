@@ -58,6 +58,9 @@ int Run(x64emu_t *emu, int step)
     #ifdef TEST_INTERPRETER
     x64emu_t* emu = test->emu;
     int step = 0;
+    #else
+    // STEP3 may update step in an opcode handler.
+    const int single_instruction = step == RUN_SINGLE_INSTRUCTION;
     #endif
     uintptr_t addr = R_RIP;
     rex_t rex = {0};
@@ -643,7 +646,7 @@ x64emurun:
             } else {
                 EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
             }
-            STEP;
+            STEP(step, step);
             #endif
             break;
 
@@ -1733,7 +1736,7 @@ x64emurun:
             #ifdef _WIN32
             #ifndef TEST_INTERPRETER
             EmitInterruption(emu, tmp8u, (void*)R_RIP);
-            STEP;
+            STEP(step, step);
             addr = R_RIP;
             #endif
             #else
@@ -1831,7 +1834,7 @@ x64emurun:
                     #endif
                 }
             }
-            STEP;
+            STEP(step, step);
             break;
         case 0xD0:                      /* GRP2 Eb,1 */
         case 0xD2:                      /* GRP2 Eb,CL */
@@ -2119,7 +2122,7 @@ x64emurun:
             if(rex.is32bits && BOX64ENV(ignoreint3))
             {} else
             EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
-            STEP;
+            STEP(step, step);
             #endif
             break;
         case 0xE8:                      /* CALL Id */
@@ -2185,7 +2188,7 @@ x64emurun:
             if(rex.is32bits && BOX64ENV(ignoreint3))
             {} else
             EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
-            STEP;
+            STEP(step, step);
             #endif
             break;
 
@@ -2201,13 +2204,17 @@ x64emurun:
             #ifndef TEST_INTERPRETER
             if (!box64_unittest_mode) {
                 EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
-                STEP;
+                STEP(step, step);
             } else
             #endif
             {
                 CHECK_FLAGS(emu);
                 printf_log(LOG_DEBUG, "HLT encountered in interpreter, exiting\n");
                 emu->quit = 1;
+#ifndef TEST_INTERPRETER
+                if(single_instruction)
+                    R_RIP = addr;
+#endif
                 goto fini;
             }
             break;
@@ -2336,14 +2343,14 @@ x64emurun:
             if(rex.is32bits && BOX64ENV(ignoreint3))
             {} else
             EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
-            STEP;
+            STEP(step, step);
             break;
         case 0xFB:                      /* STI */
             // this is a privilege opcode
             if(rex.is32bits && BOX64ENV(ignoreint3))
             {} else
             EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
-            STEP;
+            STEP(step, step);
             break;
         case 0xFC:                      /* CLD */
             CLEAR_FLAG(F_DF);
@@ -2511,7 +2518,7 @@ x64emurun:
         }
         R_RIP = addr;
 #ifndef TEST_INTERPRETER
-        if(step == RUN_SINGLE_INSTRUCTION)
+        if(single_instruction)
             break;
 #endif
     }

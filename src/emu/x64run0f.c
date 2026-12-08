@@ -12,6 +12,7 @@
 #include "os.h"
 #include "debug.h"
 #include "box64stack.h"
+#include "box64cpu.h"
 #include "box64cpu_util.h"
 #include "x64emu.h"
 #include "x64emu_private.h"
@@ -480,7 +481,8 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             // privilege instruction
             #ifndef TEST_INTERPRETER
             EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
-            STEP;
+            // Legacy Run0F calls stop here whenever TF is clear.
+            STEP(*step, 1);
             #endif
             break;
 
@@ -489,7 +491,9 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
             if (R_CS == 0x23) {
                 R_RIP = addr;
                 EmuX86Syscall(emu);
-                STEP2;
+                if(*step != RUN_SINGLE_INSTRUCTION) {
+                    STEP2;
+                }
             } else
                 EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
             #endif
@@ -497,7 +501,7 @@ uintptr_t Run0F(x64emu_t *emu, rex_t rex, uintptr_t addr, int *step)
         case 0x35:                  /* SYSEXIT */
             #ifndef TEST_INTERPRETER
             EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
-            STEP;
+            STEP(*step, 1);
             #endif
             break;
 
