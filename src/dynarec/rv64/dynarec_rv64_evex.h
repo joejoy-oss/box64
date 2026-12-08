@@ -359,7 +359,7 @@ static void evex_rv64_mxcsr_controls(dynarec_rv64_t* dyn, int ninst)
 
 static void evex_rv64_check_fp_inputs(dynarec_rv64_t* dyn, uintptr_t ip, int ninst,
                                      int esz, int vlen, int mask, int v1, int v2, int v3,
-                                     int register_form)
+                                     int register_form, int strict)
 {
     int64_t j64;
     MAYUSE(j64);
@@ -376,29 +376,36 @@ static void evex_rv64_check_fp_inputs(dynarec_rv64_t* dyn, uintptr_t ip, int nin
             dyn->insts[ninst - 1].evex_mxcsr_checked;
     }
 #endif
-    // RVV uses the fast path for round-to-nearest with all exceptions masked.
-    if (!reuse_mxcsr) {
+    // Keep the MXCSR side exit for non-default controls. Register-only
+    // runs reuse the guard even when the operand checks are disabled.
+    if (!strict) {
+        if (reuse_mxcsr) return;
         evex_rv64_mxcsr_controls(dyn, ninst);
-        BNE_MARKi(x3, x4, 1);
-    }
+        BEQ_MARKi(x3, x4, 2);
+    } else {
+        if (!reuse_mxcsr) {
+            evex_rv64_mxcsr_controls(dyn, ninst);
+            BNE_MARKi(x3, x4, 1);
+        }
 
-    evex_rv64_set_vl(dyn, ninst, vlen / esz, evex_rv64_sew(esz));
-    VFCLASS_V(5, v1, VECTOR_UNMASKED);
-    if(v2) {
-        VFCLASS_V(6, v2, VECTOR_UNMASKED);
-        VOR_VV(5, 5, 6, VECTOR_UNMASKED);
+        evex_rv64_set_vl(dyn, ninst, vlen / esz, evex_rv64_sew(esz));
+        VFCLASS_V(5, v1, VECTOR_UNMASKED);
+        if(v2) {
+            VFCLASS_V(6, v2, VECTOR_UNMASKED);
+            VOR_VV(5, 5, 6, VECTOR_UNMASKED);
+        }
+        if(v3) {
+            VFCLASS_V(6, v3, VECTOR_UNMASKED);
+            VOR_VV(5, 5, 6, VECTOR_UNMASKED);
+        }
+        // NaN payloads and subnormal operands still need x86 handling. The
+        // reduction only asks whether any active lane has one of these classes.
+        VMV_S_X(7, xZR);
+        VREDOR_VS(7, 5, 7, mask ? VECTOR_MASKED : VECTOR_UNMASKED);
+        VMV_X_S(x3, 7);
+        ANDI(x3, x3, 0x324);
+        BEQZ_MARKi(x3, 2);
     }
-    if(v3) {
-        VFCLASS_V(6, v3, VECTOR_UNMASKED);
-        VOR_VV(5, 5, 6, VECTOR_UNMASKED);
-    }
-    // NaN payloads and subnormal operands still need x86 handling. The
-    // reduction only asks whether any active lane has one of these classes.
-    VMV_S_X(7, xZR);
-    VREDOR_VS(7, 5, 7, mask ? VECTOR_MASKED : VECTOR_UNMASKED);
-    VMV_X_S(x3, 7);
-    ANDI(x3, x3, 0x324);
-    BEQZ_MARKi(x3, 2);
     MARKi(1);
     evex_rv64_exit_to_interpreter(dyn, ip, ninst);
     MARKi(2);
@@ -444,6 +451,24 @@ static void evex_rv64_check_fp_result(dynarec_rv64_t* dyn, uintptr_t ip, int nin
     MARKi(3);
 }
 
+// Like upstream simd_cvtps2dq, turn positive saturation into x86
+// integer indefinite when any active lane raised invalid or overflow.
+static void evex_rv64_fix_ps2dq(dynarec_rv64_t* dyn, int ninst, int dst, int mask)
+{
+    int64_t j64;
+    MAYUSE(j64);
+    FRFLAGS(x5);
+    ANDI(x5, x5, (1 << FR_NV) | (1 << FR_OF));
+    BEQZ_MARK(x5);
+    MOV32w(x4, 0x7fffffff);
+    if (mask) VMAND_MM(6, 0, 0);
+    VMSEQ_VX(0, dst, x4, VECTOR_UNMASKED);
+    if (mask) VMAND_MM(0, 0, 6);
+    VADD_VI(dst, dst, 1, VECTOR_MASKED);
+    if (mask) VMAND_MM(0, 6, 6);
+    MARK;
+}
+
 // Translate hot 128/256/512-bit EVEX opcodes to native RVV 1.0 (VLEN=512, LMUL=1).
 static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t ip, int ninst,
                                 vex_t vex, int* ok, int* need_epilog)
@@ -457,6 +482,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
     if (vex.evex_z && !vex.evex_aaa)
         return 0;
 
+    const int strict_fp = !BOX64ENV(dynarec_fastnan) || !BOX64ENV(dynarec_fastround);
     int vlen = 16 << vex.ll; // 16, 32, or 64 bytes
     uint8_t opcode = PK(0);
     uint8_t nextop = PK(1);
@@ -677,10 +703,10 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         if (vex.evex_aaa)
             evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
         evex_rv64_set_vl(dyn, ninst, vlen / esz, evex_rv64_sew(esz));
-        evex_rv64_check_fp_inputs(dyn, ip, ninst, esz, vlen, vex.evex_aaa, vs2, 0, 0, is_reg_peek);
-        FSFLAGSI(0);
+        evex_rv64_check_fp_inputs(dyn, ip, ninst, esz, vlen, vex.evex_aaa, vs2, 0, 0, is_reg_peek, strict_fp);
+        if (strict_fp) FSFLAGSI(0);
         VFSQRT_V(vout, vs2, vex.evex_aaa ? VECTOR_MASKED : VECTOR_UNMASKED);
-        evex_rv64_check_fp_result(dyn, ip, ninst);
+        if (strict_fp) evex_rv64_check_fp_result(dyn, ip, ninst);
         if (vout == 3)
             evex_rv64_commit_vl(dyn, ninst, reg, 3, vlen, esz, vex.evex_aaa, vex.evex_z, &pin);
         dyn->vector_eew = VECTOR_SEWNA;
@@ -733,13 +759,13 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             if (vex.evex_aaa)
                 evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
             evex_rv64_set_vl(dyn, ninst, vlen / esz, evex_rv64_sew(esz));
-            evex_rv64_check_fp_inputs(dyn, ip, ninst, esz, vlen, vex.evex_aaa, vs1, vs2, 0, is_reg_peek);
-            FSFLAGSI(0);
+            evex_rv64_check_fp_inputs(dyn, ip, ninst, esz, vlen, vex.evex_aaa, vs1, vs2, 0, is_reg_peek, strict_fp);
+            if (strict_fp) FSFLAGSI(0);
             if (opcode == 0x58)      VFADD_VV(vout, vs1, vs2, vm);
             else if (opcode == 0x5C) VFSUB_VV(vout, vs1, vs2, vm);
             else if (opcode == 0x5E) VFDIV_VV(vout, vs1, vs2, vm);
             else                     VFMUL_VV(vout, vs1, vs2, vm);
-            evex_rv64_check_fp_result(dyn, ip, ninst);
+            if (strict_fp) evex_rv64_check_fp_result(dyn, ip, ninst);
         } else {
             evex_rv64_set_vl(dyn, ninst, vlen / esz, evex_rv64_sew(esz));
             if (opcode == 0xD4 || opcode == 0xFC || opcode == 0xFD || opcode == 0xFE)
@@ -916,13 +942,13 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
         if (vex.evex_aaa)
             evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
         evex_rv64_set_vl(dyn, ninst, vlen / esz, evex_rv64_sew(esz));
-        evex_rv64_check_fp_inputs(dyn, ip, ninst, esz, vlen, vex.evex_aaa, vr1, vr2, vr3, is_reg_peek);
-        FSFLAGSI(0);
+        evex_rv64_check_fp_inputs(dyn, ip, ninst, esz, vlen, vex.evex_aaa, vr1, vr2, vr3, is_reg_peek, strict_fp);
+        if (strict_fp) FSFLAGSI(0);
         if (low == 0x8)      VFMACC_VV(vd, vs2, vs1, vm);
         else if (low == 0xA) VFMSAC_VV(vd, vs2, vs1, vm);
         else if (low == 0xC) VFNMSAC_VV(vd, vs2, vs1, vm);
         else                 VFNMACC_VV(vd, vs2, vs1, vm);
-        evex_rv64_check_fp_result(dyn, ip, ninst);
+        if (strict_fp) evex_rv64_check_fp_result(dyn, ip, ninst);
 
         evex_rv64_commit_vl(dyn, ninst, reg, 3, vlen, esz, vex.evex_aaa, vex.evex_z, &pin);
         dyn->vector_eew = VECTOR_SEWNA;
@@ -983,7 +1009,7 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             if (vex.evex_aaa)
                 evex_rv64_load_k0(dyn, ninst, vex.evex_aaa);
             evex_rv64_set_vl(dyn, ninst, vl, sew);
-            evex_rv64_check_fp_inputs(dyn, ip, ninst, esz, vlen, vex.evex_aaa, vs1, vs2, 0, is_reg_peek);
+            evex_rv64_check_fp_inputs(dyn, ip, ninst, esz, vlen, vex.evex_aaa, vs1, vs2, 0, is_reg_peek, strict_fp);
             uint8_t p = imm & 31;
             if (p == 0)                    VMFEQ_VV(3, vs1, vs2, VECTOR_UNMASKED);
             else if (p == 1 || p == 17)    VMFLT_VV(3, vs1, vs2, VECTOR_UNMASKED);
@@ -1069,9 +1095,9 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             evex_rv64_exit_to_interpreter(dyn, ip, ninst);
             MARK;
             evex_rv64_set_vl(dyn, ninst, lanes, VECTOR_SEW32);
-            FSFLAGSI(0);
+            if (strict_fp) FSFLAGSI(0);
             VFCVT_F_X_V(3, vs2, vm);
-            evex_rv64_check_fp_result(dyn, ip, ninst);
+            if (strict_fp) evex_rv64_check_fp_result(dyn, ip, ninst);
             evex_rv64_commit_vl(dyn, ninst, reg, 3, dst_bytes, 4, vex.evex_aaa, vex.evex_z, &pin);
         } else if (from_int && dst_esz == 8) {
             // VCVTDQ2PD: exact, no FP exceptions. VFWCVT writes even vd=2 (EMUL=2), vs2 != 2.
@@ -1086,16 +1112,17 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             evex_rv64_commit_vl(dyn, ninst, reg, 2, dst_bytes, 8, vex.evex_aaa, vex.evex_z, &pin);
         } else if (src_esz == 4 && dst_esz == 4) {
             // VCVTPS2DQ / VCVTTPS2DQ
-            evex_rv64_check_fp_inputs(dyn, ip, ninst, 4, src_bytes, vex.evex_aaa, vs2, 0, 0, is_reg_peek);
+            evex_rv64_check_fp_inputs(dyn, ip, ninst, 4, src_bytes, vex.evex_aaa, vs2, 0, 0, is_reg_peek, strict_fp);
             evex_rv64_set_vl(dyn, ninst, lanes, VECTOR_SEW32);
             FSFLAGSI(0);
             if (trunc) VFCVT_RTZ_X_F_V(3, vs2, vm);
             else       VFCVT_X_F_V(3, vs2, vm);
-            evex_rv64_check_fp_result(dyn, ip, ninst);
+            if (strict_fp) evex_rv64_check_fp_result(dyn, ip, ninst);
+            else evex_rv64_fix_ps2dq(dyn, ninst, 3, vex.evex_aaa);
             evex_rv64_commit_vl(dyn, ninst, reg, 3, dst_bytes, 4, vex.evex_aaa, vex.evex_z, &pin);
         } else if (src_esz == 4 && dst_esz == 8) {
             // VCVTPS2PD: check no NaNs/subnormals -> exact widen via VFWCVT_F_F_V
-            evex_rv64_check_fp_inputs(dyn, ip, ninst, 4, src_bytes, vex.evex_aaa, vs2, 0, 0, is_reg_peek);
+            evex_rv64_check_fp_inputs(dyn, ip, ninst, 4, src_bytes, vex.evex_aaa, vs2, 0, 0, is_reg_peek, strict_fp);
             int vsrc = vs2;
             if (vsrc == 2 || vsrc == 3) {
                 evex_rv64_set_vl(dyn, ninst, lanes, VECTOR_SEW32);
@@ -1107,18 +1134,18 @@ static uintptr_t dynarec64_EVEX(dynarec_rv64_t* dyn, uintptr_t addr, uintptr_t i
             evex_rv64_commit_vl(dyn, ninst, reg, 2, dst_bytes, 8, vex.evex_aaa, vex.evex_z, &pin);
         } else {
             // Narrowing from FP64 -> FP32 or INT32: copy vs2 to even v2 (EMUL=2 source for VFNCVT)
-            evex_rv64_check_fp_inputs(dyn, ip, ninst, 8, src_bytes, vex.evex_aaa, vs2, 0, 0, is_reg_peek);
+            evex_rv64_check_fp_inputs(dyn, ip, ninst, 8, src_bytes, vex.evex_aaa, vs2, 0, 0, is_reg_peek, strict_fp);
             evex_rv64_set_vl(dyn, ninst, lanes, VECTOR_SEW64);
             VMV_V_V(2, vs2);
             evex_rv64_set_vl(dyn, ninst, lanes, VECTOR_SEW32);
-            FSFLAGSI(0);
+            if (strict_fp) FSFLAGSI(0);
             if (to_int) {
                 if (trunc) VFNCVT_RTZ_X_F_W(1, 2, vm);
                 else       VFNCVT_X_F_W(1, 2, vm);
             } else {
                 VFNCVT_F_F_W(1, 2, vm);
             }
-            evex_rv64_check_fp_result(dyn, ip, ninst);
+            if (strict_fp) evex_rv64_check_fp_result(dyn, ip, ninst);
             evex_rv64_commit_vl(dyn, ninst, reg, 1, dst_bytes, 4, vex.evex_aaa, vex.evex_z, &pin);
         }
         dyn->vector_eew = VECTOR_SEWNA;
