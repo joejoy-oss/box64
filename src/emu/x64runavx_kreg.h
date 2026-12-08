@@ -70,8 +70,8 @@ static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
         nextop = F8;
         kd = ((nextop >> 3) & 7) + (vex.rex.r << 3);
         ks = (nextop & 7) + (vex.rex.b << 3);
+        if((nextop >> 6) != 3 || vex.v || kd > 7 || ks > 7) return 0;
         int cnt = F8;
-        if(kd > 7 || ks > 7) return 0;
         uint64_t v = kget(emu, ks, bytes);
         int bits = bytes * 8;
         if(cnt >= bits) v = 0;
@@ -82,6 +82,7 @@ static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
     }
 
     if(opcode >= 0x90 && opcode <= 0x93) {           // kmov family
+        if(vex.v) return 0;
         ksz = (opcode < 0x92) ? ksz_kk(vex.p, vex.rex.w)
                               : ksz_kgpr(vex.p, vex.rex.w);
         nextop = F8;
@@ -132,7 +133,8 @@ static uintptr_t RunAVX_KReg(x64emu_t* emu, vex_t vex, uintptr_t addr)
     nextop = F8;
     kd = ((nextop >> 3) & 7) + (vex.rex.r << 3);
     ks = (nextop & 7) + (vex.rex.b << 3);
-    if(kd > 7 || ks > 7) return 0;
+    if((nextop >> 6) != 3 || kd > 7 || ks > 7) return 0;
+    if((opcode == 0x44 || opcode == 0x98 || opcode == 0x99) && vex.v) return 0;
 
     if(opcode == 0x44) {                            // knot: kd = ~ks
         kset(emu, kd, ksz, ~kget(emu, ks, ksz));
